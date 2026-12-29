@@ -101,6 +101,19 @@ with SQL reads and submits reset only in that temporary database. The test
 compares the ordered results across runs and checks that replacing Ren’s ID
 with 34 fails the cast comparison.
 
+## Verify ranking under concurrent writes
+
+Run `blood test --engine native --slot hc-a02 -k A02`. The [link test](test/stories_tests.blood)
+submits *Midnight edition* as Mira, reopens the file and verifies the title,
+author and URL. A [separate race](test/worker_tests.blood) starts on an untouched
+board. Two SQLite connections both see zero votes before a barrier releases
+Sol’s two copies of the same rendered form. Both requests redirect to story 42.
+The reopened board has one vote and ranks 42 above 7.
+
+The same test submits a comment and a nested reply on story 42. A request to
+attach that reply to story 7 returns 422. Both discussion pages must still
+match their original HTML, and the two stored rows must retain the parent link.
+
 ## Verification
 
 ```sh

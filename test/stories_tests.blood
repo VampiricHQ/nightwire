@@ -191,3 +191,26 @@ test "Hemocortex reopens the active session, ranked vote and nested thread" {
         }
     }
 }
+
+test "A02 the rendered Midnight edition submission reloads as Mira's link" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("link.sqlite3")?
+        let title = "Midnight edition"
+        let url = "https://example.org/night?edition=1&city=Montr%C3%A9al"
+        let mira = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+            let _ = sql.migrate(migrations())?
+            let jar = new_jar()
+            let form = rendered(read_page(jar, "/submit"), "/stories", "", "", .{ title: title.clone(), url: url.clone() })
+            let result = follow(jar, form)
+            assert result.contains("Shared by Mira") && result.contains(">Midnight edition</a>")
+            jar
+        }
+        provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+            let page = read_page(mira, "/stories/43")
+            assert page.contains("Shared by Mira") && page.contains(">Midnight edition</a>")
+            assert sql"SELECT url FROM stories WHERE id=43 AND author=11 AND title=$title".scalar<str>()? == url
+        }
+    }
+}

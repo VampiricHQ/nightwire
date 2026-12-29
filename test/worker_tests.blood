@@ -1,34 +1,40 @@
 namespace nightwire
 
-priv fn worker_vote(path: str, visitor: Browser, ready: std.sync.Channel<bool>, start: std.sync.Channel<bool>)
+priv fn worker_vote(path: str, visitor: VisitorJar, vote: Submission, ready: std.sync.Channel<bool>, start: std.sync.Channel<bool>)
     -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     provide { sql.sqlite.Open(path, .{ busy_ms: 2000 }), Application(.{}, app_routes(false)) } {
+        // Open the physical connection before reporting readiness.
+        if sql"SELECT COUNT(*) FROM votes".scalar<i64>()? != 0 { return false }
         if !(ready.try_send(true) is .Ok) { return false }
         if !(start.recv_timeout(5_000_000_000) is .Ok) { return false }
         let headers = "Cookie: ${visitor.cookie}\r\nContent-Type: application/x-www-form-urlencoded"
-        http.call(.Post, "/stories/42/vote", headers, "proof=${visitor.proof}").status == 303
+        let response = http.call(.Post, vote.path, headers, vote.fields)
+        response.status == 303 && response.header("Location") == .Some("/stories/42")
     }
 }
 
-test "two worker connections race Sol's vote and the result survives a database reopen" {
+test "A02 two worker connections race Sol's vote before the nested reply and cross-story rejection" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let path = temp.join("nightwire.sqlite3")?
-        let sol = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+        let (sol, vote) = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
             assert sql.migrate(migrations())? == 2
             assert sql.migrate(migrations())? == 0
-            let b = new_browser()
-            b.proof = proof_from(post_form(b, "/viewer", "&actor=22"))
-            b
+            let b = new_jar()
+            let sol = follow(b, rendered(read_page(b, "/"), "/viewer", "actor", "22"))
+            assert sol.contains("Reading as Sol") && rank_ids(b) == "/7/42"
+            assert sol.contains("Upvote · 0") && read_page(b, "/page/2").contains("Upvote · 0")
+            let form = rendered(read_page(b, "/page/2"), "/stories/42/vote")
+            (b, form)
         }
         let ready = std.sync.Channel.new<bool>(2)
         let start = std.sync.Channel.new<bool>(2)
         defer ready.release()
         defer start.release()
         scope {
-            let a = fork { worker_vote(path, sol, ready, start) ?? false }
-            let b = fork { worker_vote(path, sol, ready, start) ?? false }
+            let a = fork { worker_vote(path, sol, vote, ready, start) ?? false }
+            let b = fork { worker_vote(path, sol, vote, ready, start) ?? false }
             assert ready.recv_timeout(5_000_000_000) is .Ok
             assert ready.recv_timeout(5_000_000_000) is .Ok
             assert start.try_send(true) is .Ok
@@ -38,8 +44,20 @@ test "two worker connections race Sol's vote and the result survives a database 
         }
         provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
             assert sql"SELECT count(*) FROM votes WHERE story = 42 AND member = 22".scalar<i64>()? == 1
-            assert visit_page(sol, "/").contains("Upvoted · 1")
-            assert visit_page(sol, "/page/2").contains("/stories/7")
+            assert sql"SELECT count(*) FROM votes".scalar<i64>()? == 1
+            assert rank_ids(sol) == "/42/7" && read_page(sol, "/").contains("Upvoted · 1")
+            let moon = read_page(sol, "/stories/42")
+            let root = rendered(moon, "/stories/42/comments", "", "", .{ parent: "0", comment: "First comment" })
+            let reply = rendered(follow(sol, root), "/stories/42/comments", "", "", .{ parent: "1", comment: "Nested reply" })
+            let thread = follow(sol, reply)
+            assert thread.split("Nested reply").len() == 2
+            assert thread.split("id=\"comment-1\"")[1].split("</article>")[0].contains("Nested reply")
+            let bats = read_page(sol, "/stories/7")
+            let wrong = Submission { path: "/stories/7/comments", fields: reply.fields.clone() }
+            let _ = follow(sol, wrong, 422)
+            assert read_page(sol, "/stories/7") == bats && read_page(sol, "/stories/42") == thread
+            assert sql"SELECT count(*) FROM comments".scalar<i64>()? == 2
+            assert sql"SELECT parent FROM comments WHERE story=42 AND id=2 AND author=22".scalar<i64>()? == 1
         }
     }
 }

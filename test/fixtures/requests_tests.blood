@@ -46,9 +46,13 @@ priv fn append_field(mut body: str, key: str, value: str) {
     std.url.encode_form(mut body, value)
 }
 
+priv struct StoryInputs {
+    title: str = "", url: str = "", parent: str = "", comment: str = "",
+}
+
 // Recognize this app's double-quoted markup. Ignore buttons on other forms
 // and submit only the selected button plus the hidden controls in its form.
-priv fn rendered(html: str, path: str, button: str = "", value: str = "", note: str = "") -> Submission
+priv fn rendered(html: str, path: str, button: str = "", value: str = "", fill: StoryInputs = .{}) -> Submission
     needs { std.r#test.Asserts } {
     for segment in html.split("<form ") {
         let form = segment.split_once("</form>") ?? continue
@@ -66,7 +70,9 @@ priv fn rendered(html: str, path: str, button: str = "", value: str = "", note: 
         }
         if !clicked { continue }
         let fields = ""
-        let input_found = false
+        let parent = ""
+        let headline = false
+        let link = false
         let inputs = tag.after.split_once("<input ") ?? continue
         for part in inputs.after.split("<input ") {
             let control = part.split_once(">") ?? continue
@@ -75,13 +81,22 @@ priv fn rendered(html: str, path: str, button: str = "", value: str = "", note: 
             if attr(open, "type") == "hidden" {
                 let contents = attr(open, "value")
                 assert !name.is_empty() && !contents.is_empty()
+                if name == "parent" { parent = contents.clone() }
                 append_field(mut fields, name, contents)
-            } else if name == "body" {
-                input_found = true
-                append_field(mut fields, name, note)
+            } else if name == "title" {
+                headline = true
+                append_field(mut fields, name, fill.title)
+            } else if name == "url" {
+                link = true
+                append_field(mut fields, name, fill.url)
             }
         }
-        assert input_found == !note.is_empty()
+        if parent != fill.parent { continue }
+        assert headline == !fill.title.is_empty() && link == !fill.url.is_empty()
+        if !fill.comment.is_empty() {
+            assert tag.after.contains("<textarea name=\"body\"")
+            append_field(mut fields, "body", fill.comment)
+        }
         if !button.is_empty() { append_field(mut fields, button, value) }
         return Submission { path: attr(head, "action"), fields }
     }
