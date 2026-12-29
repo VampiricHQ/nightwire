@@ -1,0 +1,75 @@
+namespace mysql_demo.probe
+
+// The integration test builds this entry separately. No fixture mutation
+// command is exposed by either application executable.
+priv fn check(ok: bool) fails { sql.Error } { if !ok { fail .Internal } }
+
+priv fn interrupted() needs { sql.Db } fails { sql.Error } {
+    let _ = nightwire.mysql_settings()?
+    check(sql"SELECT @@global.skip_networking".scalar<i64>()? == 1)?
+    check(sql"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()".scalar<i64>()? == 0)?
+    check(nightwire.prepare_mysql(2)? == 1)?
+    check(sql"SELECT COUNT(*) FROM mysql_history".scalar<i64>()? == 1)?
+}
+
+priv fn resume() needs { sql.Db } fails { sql.Error } {
+    sql.Db.exec_script("ALTER TABLE spaces ADD COLUMN unexpected BIGINT NULL")?
+    check((try nightwire.prepare_mysql()) is .Err(.MigrationMismatch { version: 2 }))?
+    check(sql"SELECT COUNT(*) FROM mysql_history".scalar<i64>()? == 1)?
+    sql.Db.exec_script("ALTER TABLE spaces DROP COLUMN unexpected")?
+    check(nightwire.prepare_mysql()? == 5)?
+    check(nightwire.prepare_mysql()? == 0)?
+    check(sql"SELECT COUNT(*) FROM members".scalar<i64>()? == 3)?
+    check((try sql"INSERT INTO members(id,name) VALUES (11,'Duplicate')".exec()) is .Err(.UniqueViolation))?
+    check((try sql"INSERT INTO stories(space,id,author,title,url) VALUES (99,1,99,'Invalid','https://example.org')".exec()) is .Err(.ForeignKeyViolation))?
+    sql.Db.exec_script("CREATE TABLE provider_notes(id BIGINT PRIMARY KEY,note VARCHAR(200)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")?
+    let moon = "Sol’s moon"
+    check(sql.exec("INSERT INTO provider_notes VALUES (?,?),(?,?)", [.Int(1),.Text(moon.clone()),.Int(2),.Null])? == 2)?
+    check(sql"SELECT note FROM provider_notes WHERE id=1".scalar<str>()? == moon)?
+    let .Rows { rows } = sql.Db.run(.Auto, .Query, "SELECT note FROM provider_notes WHERE id=?", [.Int(2)], 0)?
+        else { fail sql.Error.Decode }
+    check(rows.items[0].vals == [.Null])?
+    let rollback = try sql.tx_write(|mut tx: sql.Tx| -> () {
+        let _ = tx.exec(sql"INSERT INTO provider_notes VALUES (3,'first')")?
+        let _ = tx.exec(sql"INSERT INTO provider_notes VALUES (4,'second')")?
+        fail sql.Error.Transaction
+    })
+    check(rollback is .Err(.Transaction))?
+}
+
+priv fn reopened() needs { sql.Db } fails { sql.Error } {
+    check(sql"SELECT COUNT(*) FROM provider_notes WHERE id IN (3,4)".scalar<i64>()? == 0)?
+    check(sql"SELECT COUNT(*) FROM provider_notes".scalar<i64>()? == 2)?
+    sql.Db.exec_script("DROP TABLE provider_notes")?
+    let sum = sql"SELECT checksum FROM mysql_history WHERE version=1".scalar<str>()?
+    let _ = sql"UPDATE mysql_history SET checksum='invalid' WHERE version=1".exec()?
+    check((try nightwire.prepare_mysql()) is .Err(.MigrationMismatch { version: 1 }))?
+    let _ = sql"UPDATE mysql_history SET checksum=$sum WHERE version=1".exec()?
+    sql.Db.exec_script("ALTER TABLE members ADD COLUMN unexpected BIGINT NULL")?
+    check((try nightwire.prepare_mysql()) is .Err(.MigrationMismatch { version: 1 }))?
+    sql.Db.exec_script("ALTER TABLE members DROP COLUMN unexpected")?
+    check(nightwire.prepare_mysql()? == 0)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var("NIGHTWIRE_TEST_MYSQL") != .Some("1") { return 2 }
+    let path = std.sys.Env.var("NIGHTWIRE_MYSQL_CONFIG") ?? return 2
+    provide { std.sys.SystemFs, std.sys.Clock.Live, vamp_mysql.Native } {
+        let config = mysql_demo.config_at(path) ?? return 2
+        if config.database != "nightwire_fixture" || config.user != "preflight" { return 2 }
+        let stage = "interrupt"
+        try {
+            provide { vamp_mysql.Open(config) } { interrupted()? }
+            stage = "resume"
+            provide { vamp_mysql.Open(config) } { resume()? }
+            stage = "reopen"
+            provide { vamp_mysql.Open(config) } { reopened()? }
+            0
+        } catch {
+            reason => {
+                std.sys.Stdio.eprintln("MySQL $stage check failed ($reason)")
+                1
+            },
+        }
+    }
+}

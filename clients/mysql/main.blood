@@ -1,0 +1,50 @@
+namespace mysql_demo
+
+@derive(std.Json)
+priv struct SocketConfig {
+    socket: str
+    user: str
+    password: str
+    database: str
+}
+
+priv fn target(args: [str]) -> Option<str> {
+    if args.len() < 2 { return .None }
+    for i in 1..args.len() {
+        if args[i - 1] == "--database" && args[i].starts_with("mysql:") {
+            return .Some(args[i][6..args[i].len()].clone())
+        }
+    }
+    .None
+}
+
+pub fn config_at(path: str) -> vamp_mysql.Config needs { std.sys.Fs } fails { sql.Error } {
+    if path.is_empty() || path.starts_with("//") { fail .Usage }
+    let source = std.sys.Fs.read_text(path) ?? fail sql.Error.Connection
+    let local = std.json.decode<SocketConfig>(source) ?? fail sql.Error.Usage
+    if !local.socket.starts_with("/") || local.user.is_empty() ||
+       local.database.is_empty() || local.password.is_empty() { fail .Usage }
+    vamp_mysql.Config {
+        endpoint: .Socket(local.socket), user: local.user, database: local.database, password: local.password,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, std.sys.SystemProcess,
+              std.sys.Signals.Live, std.tasks.PoolTasks, vamp_mysql.Native } {
+        let path = target(args) ?? return nightwire.run(args)?
+        let config = config_at(path) ?? return 2
+        try {
+            provide { vamp_mysql.Open(config) } {
+                nightwire.mysql_run(args)?
+            }
+        } catch {
+            _ => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("MySQL connection failed\n")?
+                1
+            },
+        }
+    }
+}

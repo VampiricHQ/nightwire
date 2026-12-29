@@ -1,0 +1,89 @@
+namespace nightwire
+
+// MySQL 8.4 canonical definitions. Each version has exactly one implicit-commit statement.
+priv fn mysql_book() -> sql.Migration {
+    sql.Migration { version: 0, name: "mysql_history", up: "CREATE TABLE `mysql_history` (
+  `version` bigint NOT NULL,
+  `name` varchar(40) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `checksum` char(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  PRIMARY KEY (`version`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" }
+}
+
+priv fn mysql_steps() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 1, name: "members", up: "CREATE TABLE `members` (
+  `id` bigint NOT NULL,
+  `name` varchar(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 2, name: "spaces", up: "CREATE TABLE `spaces` (
+  `id` bigint NOT NULL,
+  `expires` bigint NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `space_expiry` (`expires`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 3, name: "visits", up: "CREATE TABLE `visits` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `token` varchar(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `proof` varchar(64) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `actor` bigint NOT NULL,
+  `shared` bigint NOT NULL DEFAULT '0',
+  `expires` bigint NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `token` (`token`),
+  KEY `visit_expiry` (`expires`),
+  KEY `visits_actor` (`actor`),
+  CONSTRAINT `visits_actor` FOREIGN KEY (`actor`) REFERENCES `members` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 4, name: "stories", up: "CREATE TABLE `stories` (
+  `space` bigint NOT NULL,
+  `id` bigint NOT NULL,
+  `author` bigint NOT NULL,
+  `title` varchar(160) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `url` varchar(1024) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  PRIMARY KEY (`space`,`id`),
+  KEY `story_author` (`author`),
+  CONSTRAINT `story_author` FOREIGN KEY (`author`) REFERENCES `members` (`id`),
+  CONSTRAINT `story_space` FOREIGN KEY (`space`) REFERENCES `spaces` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 5, name: "votes", up: "CREATE TABLE `votes` (
+  `space` bigint NOT NULL,
+  `story` bigint NOT NULL,
+  `member` bigint NOT NULL,
+  PRIMARY KEY (`space`,`story`,`member`),
+  KEY `vote_member` (`member`),
+  CONSTRAINT `vote_member` FOREIGN KEY (`member`) REFERENCES `members` (`id`),
+  CONSTRAINT `vote_story` FOREIGN KEY (`space`, `story`) REFERENCES `stories` (`space`, `id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 6, name: "comments", up: "CREATE TABLE `comments` (
+  `space` bigint NOT NULL,
+  `story` bigint NOT NULL,
+  `id` bigint NOT NULL,
+  `parent` bigint DEFAULT NULL,
+  `author` bigint NOT NULL,
+  `body` varchar(1200) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `depth` bigint NOT NULL,
+  PRIMARY KEY (`space`,`id`),
+  UNIQUE KEY `story_comment` (`space`,`story`,`id`),
+  KEY `comment_author` (`author`),
+  KEY `reply_order` (`space`,`story`,`parent`,`id`),
+  CONSTRAINT `comment_author` FOREIGN KEY (`author`) REFERENCES `members` (`id`),
+  CONSTRAINT `comment_parent` FOREIGN KEY (`space`, `story`, `parent`) REFERENCES `comments` (`space`, `story`, `id`) ON DELETE CASCADE,
+  CONSTRAINT `comment_story` FOREIGN KEY (`space`, `story`) REFERENCES `stories` (`space`, `id`) ON DELETE CASCADE,
+  CONSTRAINT `comment_depth` CHECK ((`depth` between 0 and 4)),
+  CONSTRAINT `parent_order` CHECK (((`parent` is null) or (`parent` < `id`)))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+    ]
+}
+
+priv fn mysql_seed() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO members(id,name) VALUES (11,'Mira'),(22,'Sol'),(33,'Ren')
+        ON DUPLICATE KEY UPDATE id=members.id".exec()?
+    if !mysql_cast_ready()? { fail .Constraint }
+}
+
+priv fn mysql_cast_ready() -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM members WHERE ((id=11 AND name='Mira') OR (id=22 AND name='Sol') OR (id=33 AND name='Ren'))".scalar<i64>()? == 3
+}

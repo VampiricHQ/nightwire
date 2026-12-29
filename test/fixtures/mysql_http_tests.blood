@@ -1,0 +1,83 @@
+namespace nightwire
+
+// A small loopback-only client for the same HTML routes used with SQLite.
+// Read complete responses and follow the expected local redirects. Send both
+// the server-issued cookie and the original form's token on each write.
+priv struct MysqlBrowser { cookie: str = "", port: u16 = 0 }
+
+priv fn mysql_request(mut b: MysqlBrowser, path: str, fields: str = "", expected: u16 = 200) -> str
+    needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let host = "127.0.0.1:${b.port}"
+    let method = if fields.is_empty() { "GET" } else { "POST" }
+    let message = "$method $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n"
+    if !b.cookie.is_empty() { message.push("Cookie: ${b.cookie}\r\n") }
+    if !fields.is_empty() {
+        message.push("Origin: http://$host\r\nContent-Type: application/x-www-form-urlencoded\r\n")
+        message.push("Content-Length: ${fields.len()}\r\n")
+    }
+    message.push("\r\n$fields")
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(b.port), .Some(.{ sec: 5, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    let data = std.bytes.Bytes.new()
+    std.sys.Net.send(fd, message)?
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Net.recv_upto(fd, mut data, 8192)? > 0 {
+        if data.len() > 1_048_576 || std.sys.Clock.now() > deadline { fail std.sys.io(.TimedOut, path) }
+    }
+    let text = data.to_str() ?? fail std.sys.io(.Invalid, "response encoding")
+    let split = text.split_once("\r\n\r\n") ?? fail std.sys.io(.Invalid, "response headers")
+    let lines = split.before.split("\r\n")
+    let status = lines[0].split(" ")
+    assert status.len() >= 2 && status[0] == "HTTP/1.1"
+    let code = std.num.parse_u16(status[1]) ?? fail std.sys.io(.Invalid, "HTTP status")
+    vamp_web.assert_status(method, path, expected, code)
+    let location = ""
+    for i in 1u64..lines.len() {
+        let field = lines[i].split_once(":") ?? fail std.sys.io(.Invalid, "header")
+        let value = field.after.trim()
+        if field.before.eq_ignore_ascii_case("Set-Cookie") {
+            assert b.cookie.is_empty() && path == "/"
+            b.cookie = value.split(";")[0].clone()
+        } else if field.before.eq_ignore_ascii_case("Location") {
+            location = value.split("#")[0].clone()
+        } else if field.before.eq_ignore_ascii_case("Content-Length") {
+            assert value == "${split.after.len()}"
+        }
+    }
+    assert path == "/ready" || !b.cookie.is_empty()
+    if expected == 303 { return location }
+    split.after.clone()
+}
+
+priv fn mysql_submit(mut b: MysqlBrowser, form: Submission, destination: str = "/") -> str
+    needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    assert mysql_request(mut b, form.path, form.fields, 303)? == destination
+    mysql_request(mut b, destination)?
+}
+
+priv fn mysql_server(mut b: MysqlBrowser, executable: str, target: str, restarted: bool)
+    needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let cmd = std.sys.command(executable)
+    cmd.env = .Some(["NIGHTWIRE_SHARED=1"])
+    cmd.args = ["server", "--database", target.clone(), "--workers", "1", "--port", "0"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    defer child.abort()
+    let output = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + 10_000_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { fail std.sys.io(.TimedOut, "startup") }
+        let n = child.read_stdout_within(mut output, end - now)?
+        if n == 0 || output.len() > 4096 { fail std.sys.io(.Invalid, "MySQL startup") }
+        if output.byte(output.len() - 1) == 10 { break }
+    }
+    let line = output.to_str() ?? fail std.sys.io(.Invalid, "startup encoding")
+    let event = std.json.decode<vamp_web.ServerReady>(line) ?? fail std.sys.io(.Invalid, "startup JSON")
+    assert event.event == "ready" && event.port > 0 && event.workers == .Some(1)
+    b.port = event.port
+    let _ = mysql_request(mut b, "/ready")?
+    mysql_journey(mut b, restarted)?
+    if restarted { mysql_shared(mut b)? }
+    std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? fail std.sys.io(.Invalid, "shutdown")
+    assert child.wait_within(5_000_000_000)? == .Some(.Code(0))
+}

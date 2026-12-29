@@ -1,0 +1,133 @@
+namespace nightwire
+
+// Compare the fixed MySQL 8.4 definitions with their information_schema rows.
+// The connector prepares every query. SHOW CREATE TABLE does not advertise
+// result columns until execution, so the verifier uses ordinary SELECTs.
+@derive(sql.Row)
+priv struct MysqlField { part: str }
+
+priv fn mysql_exists(name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COUNT(*) FROM information_schema.tables
+        WHERE table_schema=DATABASE() AND table_name=$name".scalar<i64>()? == 1
+}
+
+priv fn mysql_verify(step: sql.Migration) needs { sql.Db } fails { sql.Error } {
+    let name = step.name
+    if sql"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+        AND table_name=$name AND engine='InnoDB' AND table_type='BASE TABLE'
+        AND table_collation='utf8mb4_0900_as_cs'".scalar<i64>()? != 1 {
+        fail .MigrationMismatch { version: step.version }
+    }
+    let altered_indexes = sql"SELECT COUNT(*) FROM information_schema.statistics
+        WHERE table_schema=DATABASE() AND table_name=$name AND (index_type <> 'BTREE'
+        OR sub_part IS NOT NULL OR collation <> 'A' OR is_visible <> 'YES' OR column_name IS NULL)".scalar<i64>()?
+    let altered_refs = sql"SELECT COUNT(*) FROM information_schema.referential_constraints
+        WHERE constraint_schema=DATABASE() AND table_name=$name
+        AND (unique_constraint_schema <> DATABASE() OR update_rule <> 'NO ACTION')".scalar<i64>()?
+    let disabled = sql"SELECT COUNT(*) FROM information_schema.table_constraints
+        WHERE table_schema=DATABASE() AND table_name=$name AND enforced <> 'YES'".scalar<i64>()?
+    if altered_indexes + altered_refs + disabled != 0 { fail .MigrationMismatch { version: step.version } }
+
+    let columns = sql"SELECT CONCAT('`',column_name,'` ',column_type,
+        IF(collation_name IS NULL,'',CONCAT(' COLLATE ',collation_name)),
+        IF(is_nullable='YES',' DEFAULT NULL',' NOT NULL'),
+        IF(column_default IS NULL,'',CONCAT(' DEFAULT ',QUOTE(column_default))),
+        IF(extra='','',CONCAT(' ',UPPER(extra)))) AS part
+        FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=$name
+        ORDER BY ordinal_position".query_as<MysqlField>()?
+    let indexes = sql"SELECT CONCAT(IF(index_name='PRIMARY','PRIMARY KEY',
+        CONCAT(IF(non_unique=0,'UNIQUE KEY `','KEY `'),index_name,'`')),
+        ' (', GROUP_CONCAT(CONCAT('`',column_name,'`') ORDER BY seq_in_index), ')') AS part
+        FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=$name
+        GROUP BY index_name, non_unique ORDER BY index_name='PRIMARY' DESC, non_unique, index_name".query_as<MysqlField>()?
+    let refs = sql"SELECT CONCAT('CONSTRAINT `',k.constraint_name,'` FOREIGN KEY (',
+        GROUP_CONCAT(CONCAT('`',k.column_name,'`') ORDER BY k.ordinal_position SEPARATOR ', '),
+        ') REFERENCES `', k.referenced_table_name, '` (',
+        GROUP_CONCAT(CONCAT('`',k.referenced_column_name,'`') ORDER BY k.ordinal_position SEPARATOR ', '), ')',
+        IF(r.delete_rule='NO ACTION','',CONCAT(' ON DELETE ',r.delete_rule))) AS part
+        FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r
+        ON k.constraint_schema=r.constraint_schema AND k.constraint_name=r.constraint_name AND k.table_name=r.table_name
+        WHERE k.table_schema=DATABASE() AND k.table_name=$name AND k.referenced_table_name IS NOT NULL
+        GROUP BY k.constraint_name, k.referenced_table_name, r.delete_rule ORDER BY k.constraint_name".query_as<MysqlField>()?
+    let checks = sql"SELECT CONCAT('CONSTRAINT `',c.constraint_name,'` CHECK (', c.check_clause, ')') AS part
+        FROM information_schema.check_constraints c JOIN information_schema.table_constraints t
+        ON c.constraint_name=t.constraint_name AND c.constraint_schema=t.constraint_schema
+        WHERE t.table_schema=DATABASE() AND t.table_name=$name ORDER BY c.constraint_name".query_as<MysqlField>()?
+    let fields = ""
+    for group in [columns, indexes, refs, checks] {
+        for item in group {
+            if !fields.is_empty() { fields.push(",\n  ") }
+            fields.push(item.part)
+        }
+    }
+    let actual = "CREATE TABLE `$name` (\n  $fields\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs"
+    if actual != step.up { fail .MigrationMismatch { version: step.version } }
+}
+
+priv fn mysql_history() -> Vec<AppliedMigration> needs { sql.Db } fails { sql.Error } {
+    let book = mysql_book()
+    let steps = mysql_steps()
+    let present = mysql_exists(book.name)?
+    let rows: Vec<AppliedMigration> = []
+    if present {
+        mysql_verify(book)?
+        rows = sql"SELECT version,name,checksum FROM mysql_history ORDER BY version".query_as<AppliedMigration>()?
+    }
+    let _ = migration_status(steps, rows)?
+    for i in 0..steps.len() {
+        let step = steps[i]
+        if mysql_exists(step.name)? {
+            // A lost acknowledgement can leave only the next table unrecorded.
+            if !present || i > rows.len() { fail .MigrationMismatch { version: step.version } }
+            mysql_verify(step)?
+        } else if i < rows.len() { fail .MigrationMismatch { version: step.version } }
+    }
+    rows
+}
+
+priv fn mysql_ready() -> bool needs { sql.Db } fails { sql.Error } {
+    mysql_history()?.len() == mysql_steps().len() && mysql_cast_ready()?
+}
+
+// The caller runs one migrator. A nonzero stop is reserved for the disposable
+// interruption test. Never hold an application transaction over MySQL DDL.
+pub fn prepare_mysql(stop_after: i64 = 0) -> u64 needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() != .Mysql { fail .Usage }
+    let done = mysql_history()?.len()
+    let steps = mysql_steps()
+    let book = mysql_book()
+    if !mysql_exists(book.name)? {
+        sql.Db.exec_script(book.up)?
+        mysql_verify(book)?
+    }
+    for i in done..steps.len() {
+        let step = steps[i]
+        if !mysql_exists(step.name)? { sql.Db.exec_script(step.up)? }
+        if step.version == stop_after { return i - done }
+        mysql_verify(step)?
+        let checksum = sql.Migration.checksum(step.up)
+        let _ = sql"INSERT INTO mysql_history(version,name,checksum)
+            VALUES (${step.version},${step.name},$checksum)".exec()?
+    }
+    mysql_seed()?
+    steps.len() - done
+}
+
+// A MySQL immediate transaction starts as an ordinary transaction. Lock the
+// existing ledger row before the first application read, even on another connection.
+priv fn mysql_writer() needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() == .Mysql {
+        let _ = sql"SELECT version FROM mysql_history WHERE version=1 FOR UPDATE".scalar<i64>()?
+    }
+}
+
+priv fn mysql_report(action: Action) -> vamp_web.DatabaseReport needs { sql.Db } fails { sql.Error } {
+    let applied = 0u64
+    if action == .Migrate || action == .Prepare { applied = prepare_mysql()? }
+    if action == .Seed {
+        if mysql_history()?.len() != mysql_steps().len() { fail .Usage }
+        mysql_seed()?
+    }
+    if action == .Create || action == .Serve { fail .Usage }
+    vamp_web.DatabaseReport { applied, migrations: migration_status(mysql_steps(), mysql_history()?)? }
+}

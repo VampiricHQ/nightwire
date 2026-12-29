@@ -36,6 +36,7 @@ priv fn create_visit(token: str, now: i64) -> Visit needs { sql.Db, std.sys.Rand
     let expires = now + 86_400
     sql.tx_write(|mut tx: sql.Tx| -> Visit {
         provide { sql.InTx(tx.id()) } {
+            mysql_writer()?
             let _ = sql"DELETE FROM spaces WHERE expires <= $now".exec()?
             let _ = sql"DELETE FROM visits WHERE expires <= $now".exec()?
             let guests = sql"SELECT m.id FROM members m
@@ -50,8 +51,13 @@ priv fn create_visit(token: str, now: i64) -> Visit needs { sql.Db, std.sys.Rand
                     let _ = sql"DELETE FROM members WHERE id = $id".exec()?
                 }
             }
-            let visit = sql"INSERT INTO visits(token, proof, actor, expires) VALUES ($token, $proof, 11, $expires)
-                RETURNING id, proof, actor, shared, expires".returning_one<Visit>()?
+            let visit = if sql.Db.dialect() == .Mysql {
+                let _ = sql"INSERT INTO visits(token,proof,actor,expires) VALUES ($token,$proof,11,$expires)".exec()?
+                visit_for(token, now)? ?? fail sql.Error.Internal
+            } else {
+                sql"INSERT INTO visits(token, proof, actor, expires) VALUES ($token, $proof, 11, $expires)
+                    RETURNING id, proof, actor, shared, expires".returning_one<Visit>()?
+            }
             seed_board(visit.id, expires)?
             visit
         }
@@ -71,7 +77,11 @@ priv fn set_playground(visit: Visit, join: bool, now: i64) needs { sql.Db, std.s
     if join {
         let member = visit.id + 1000
         let name = "Bat $member"
-        let _ = sql"INSERT INTO members(id, name) VALUES ($member, $name) ON CONFLICT(id) DO NOTHING".exec()?
+        if sql.Db.dialect() == .Mysql {
+            let _ = sql"INSERT INTO members(id,name) VALUES ($member,$name) ON DUPLICATE KEY UPDATE id=members.id".exec()?
+        } else {
+            let _ = sql"INSERT INTO members(id, name) VALUES ($member, $name) ON CONFLICT(id) DO NOTHING".exec()?
+        }
         let day = now / 86_400 + 1
         seed_board(-day, day * 86_400)?
     }

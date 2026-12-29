@@ -1,0 +1,13 @@
+Package {
+    name: "mysql_demo"
+    version: "0.0.1"
+    entry: "mysql_demo.main"
+    caps: [.Clock, .Fs, .Stdio, .Net, .Process, .Random, .Scheduler, .Env]
+    deps: [
+        Dep { name: "nightwire", caps: [.Clock, .Fs, .Stdio, .Net, .Process, .Random, .Scheduler, .Env] },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "vamp_mysql", source: .Git {
+            url: "https://github.com/maplepreneur/vamp_mysql.git", tag: "v0.0.1"
+        }, caps: [.Clock], allow_ffi: true }
+    ]
+}

@@ -4,6 +4,9 @@ A tiny newspaper for the night shift. Submit a link, vote it onto the front page
 
 The example runs from this checkout. It includes the Vampiric 0.0.1 web and server packages, a package lock, two migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
 
+[MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
+It also supports the existing database modes. The standard app keeps SQLite as its default.
+
 ## Start locally
 
 With Blood 0.0.24 and the Vampiric CLI on your path, run the following from the repository root.

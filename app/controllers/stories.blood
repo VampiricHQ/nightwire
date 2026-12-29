@@ -88,6 +88,7 @@ priv fn dispatch_stories(req: http.Request, action: str, playground: bool) -> ht
         // Resolve the character and form proof again under the same write lock as the mutation.
         return sql.tx_write(|mut tx: sql.Tx| -> http.Response {
             provide { sql.InTx(tx.id()) } {
+                mysql_writer()?
                 let .Some(visit) = visit_for(token, now)? else { return http.Response.status(403) }
                 respond_to_form(req, action, visit, now, playground)?
             }
@@ -102,7 +103,10 @@ priv fn dispatch_stories(req: http.Request, action: str, playground: bool) -> ht
     let v = resolve_viewer(visit, now, playground)?
     if v.shared && story_count(v.space)? == 0 {
         sql.tx_write(|mut tx: sql.Tx| -> () {
-            provide { sql.InTx(tx.id()) } { seed_board(v.space, -v.space * 86_400)? }
+            provide { sql.InTx(tx.id()) } {
+                mysql_writer()?
+                seed_board(v.space, -v.space * 86_400)?
+            }
         })?
     }
     let res = view_page(req, action, v)?

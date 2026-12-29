@@ -106,6 +106,7 @@ priv fn migration_tables(up: str) -> Vec<str> {
 }
 
 priv fn schema_ready(postgres: bool = false) -> bool needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() == .Mysql { return mysql_ready()? }
     let history = try { migration_history(migrations(postgres), postgres)? } catch {
         sql.Error.MigrationMismatch { .. } => return false,
         _ => ?,

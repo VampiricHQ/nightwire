@@ -14,7 +14,7 @@ priv struct BootOptions {
 @derive(Copy)
 priv struct Usage {}
 
-priv fn boot_options(args: [str]) -> BootOptions fails { Usage } {
+priv fn boot_options(args: [str], mysql: bool = false) -> BootOptions fails { Usage } {
     if args.is_empty() { fail Usage {} }
     let action: Action = if args[0] == "server" {
         .Serve
@@ -49,6 +49,7 @@ priv fn boot_options(args: [str]) -> BootOptions fails { Usage } {
         let value = args[i]
         i += 1
         if flag == "--database" && database.is_empty() {
+            if mysql != value.starts_with("mysql:") { fail Usage {} }
             if value.trim() != value || value.trim().is_empty() || value.starts_with("--") { fail Usage {} }
             if vamp_hemocortex.selected(value) { let _ = vamp_hemocortex.target(value) ?? fail Usage {} }
             database = value.clone()

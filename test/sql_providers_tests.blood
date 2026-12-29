@@ -1,0 +1,109 @@
+namespace nightwire
+
+priv fn mysql_journey(mut b: MysqlBrowser, restarted: bool)
+    needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    if !restarted {
+        let home = mysql_request(mut b, "/")?
+        assert home.contains("href=\"/stories/7\"")
+        let _ = mysql_submit(mut b, rendered(home, "/viewer", "actor", "22"))?
+        let page = mysql_request(mut b, "/page/2")?
+        let vote = rendered(page, "/stories/42/vote")
+        let _ = mysql_submit(mut b, vote, "/stories/42")?
+        let thread = mysql_submit(mut b, vote, "/stories/42")?
+        assert thread.contains("Upvoted · 1")
+        let root = rendered(thread, "/stories/42/comments", "", "", .{ parent: "0", comment: "Sol’s moon" })
+        let posted = mysql_submit(mut b, root, "/stories/42")?
+        let nested = rendered(posted, "/stories/42/comments", "", "", .{ parent: "1", comment: "Midnight" })
+        let _ = mysql_submit(mut b, nested, "/stories/42")?
+        let wrong = mysql_request(mut b, "/stories/7/comments", nested.fields, 422)?
+        assert !wrong.contains("Sol’s moon")
+    }
+    let top = mysql_request(mut b, "/")?
+    assert top.contains("Upvoted · 1") && top.contains("href=\"/stories/42\"")
+    assert mysql_request(mut b, "/page/2")?.contains("href=\"/stories/7\"")
+    let result = mysql_request(mut b, "/stories/42")?
+    assert result.contains("2 comments") && result.contains("Sol’s moon") && result.count("Midnight") == 1
+}
+
+priv fn mysql_shared(mut b: MysqlBrowser)
+    needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let home = mysql_request(mut b, "/")?
+    let joined = mysql_submit(mut b, rendered(home, "/playground", "mode", "join"))?
+    assert joined.contains("Shared playground")
+    let _ = mysql_submit(mut b, rendered(joined, "/stories/7/vote"), "/stories/7")?
+    let other = MysqlBrowser { port: b.port }
+    let start = mysql_request(mut other, "/")?
+    let second = mysql_submit(mut other, rendered(start, "/playground", "mode", "join"))?
+    assert b.cookie != other.cookie && second.contains("Upvote · 1")
+    let private = mysql_submit(mut b, rendered(joined, "/playground", "mode", "leave"))?
+    assert private.contains("Upvoted · 1") && private.contains("Reading as Sol")
+}
+
+test "A05 MySQL is explicit and its table ledger rejects different checksums offline" {
+    let target = ["db", "prepare", "--database", "mysql:/unused"]
+    assert (try boot_options(target)) is .Err(_)
+    assert boot_options(target, true)?.action == .Prepare
+    let steps = mysql_steps()
+    assert steps.len() == 6 && steps[0].name == "members"
+    for i in 0..steps.len() {
+        assert steps[i].version == (i + 1).to_i64()
+        assert !steps[i].up.contains(";") && steps[i].up.contains("ENGINE=InnoDB")
+    }
+    let bad = AppliedMigration { version: 1, name: "members", checksum: "bad" }
+    assert (try migration_status(steps, [bad])) is .Err(.MigrationMismatch { version: 1 })
+}
+
+@timeout(ms: 360_000)
+test "A05 MySQL interrupted migrations, bindings, rollback and HTTP journeys across restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live,
+              std.sys.Net.Live, std.sys.Clock.Live } {
+        if std.sys.Env.var("NIGHTWIRE_TEST_MYSQL") != .Some("1") {
+            std.r#test.skip("requires a fresh disposable MySQL 8.4 socket")
+        }
+        let path = std.sys.Env.var("NIGHTWIRE_MYSQL_CONFIG") ?? fail sql.Error.Usage
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let fixture = dir.join("fixture")?
+        let executable = dir.join("server")?
+        for entry in ["mysql_demo.probe.main", "mysql_demo.main"] {
+            let file = if entry == "mysql_demo.main" { executable.clone() } else { fixture.clone() }
+            let build = std.sys.command("blood")
+            build.args = ["build", entry.clone(), "--dev", "--frozen", "--slot", "NIGHTWIRE-mysql-live", "-o", file]
+            build.timeout_ns = 150_000_000_000
+            let result = std.sys.Process.run_status(build)?
+            std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        }
+        let probe = std.sys.command(fixture)
+        probe.timeout_ns = 15_000_000_000
+        let evidence = std.sys.Process.run_status(probe)?
+        std.r#test.assert_eq(evidence.stderr, evidence.status, .Code(0))
+        let target = "mysql:$path"
+        // This binary must also run the existing providers. A missing MySQL
+        // socket must produce a failure before any SQLite dispatch.
+        for name in ["baseline.sqlite3", "embedded.hcx"] {
+            let baseline = std.sys.command(executable)
+            baseline.args = ["db", "prepare", "--database", dir.join(name)?]
+            baseline.timeout_ns = 15_000_000_000
+            assert std.sys.Process.run_status(baseline)?.status == .Code(0)
+        }
+        let missing = dir.join("missing.json")?
+        let socket = dir.join("missing.sock")?
+        std.sys.write_text(missing, "{\"socket\":\"$socket\",\"user\":\"none\",\"password\":\"unused\",\"database\":\"none\"}")?
+        let unavailable = std.sys.command(executable)
+        unavailable.args = ["db", "prepare", "--database", "mysql:$missing"]
+        unavailable.timeout_ns = 10_000_000_000
+        assert std.sys.Process.run_status(unavailable)?.status == .Code(1)
+        for _ in 0..2 {
+            let db = std.sys.command(executable)
+            db.args = ["db", "prepare", "--database", target.clone()]
+            db.timeout_ns = 15_000_000_000
+            let result = std.sys.Process.run_status(db)?
+            std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+            assert result.stdout.contains("\"applied\":0")
+            assert result.stderr.contains("innodb_flush_log_at_trx_commit=1 sync_binlog=1 log_bin=1 foreign_key_checks=1 autocommit=1 workers=1")
+        }
+        let browser = MysqlBrowser {}
+        mysql_server(mut browser, executable, target, false)?
+        mysql_server(mut browser, executable, target, true)?
+    }
+}

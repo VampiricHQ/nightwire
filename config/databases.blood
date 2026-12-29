@@ -20,3 +20,40 @@ priv fn pg_database_action(options: BootOptions) -> vamp_web.DatabaseReport
     if options.action == .Create { fail .Usage }
     provide { sql.pg.Open(pool) } { apply_database(options.action, migrations(true), true)? }
 }
+
+// Called by the opt-in comparison executable with its socket connection already open.
+pub fn mysql_run(args: [str]) -> u8
+    needs { sql.Db, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll,
+            std.sys.Random, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    let options = boot_options(args, true) ?? return report(2, "invalid MySQL arguments")?
+    if options.editor || options.limits.workers != 1 {
+        return report(2, "MySQL requires one database worker and no editor")?
+    }
+    try {
+        let settings = mysql_settings()?
+        if options.action != .Serve {
+            let result = mysql_report(options.action)?
+            std.sys.Stdio.write_err_bytes_no_sigpipe("$settings\n")?
+            std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n")?
+            return 0
+        }
+        let profile = app_profile(false) ?? return report(2, "invalid profile or missing credentials")?
+        start_app(options, profile)?
+    } catch {
+        sql.Error.MigrationMismatch { version } => report(1, "MySQL migration $version differs from its definition")?,
+        sql.Error.Usage => report(2, "unsupported MySQL configuration or command")?,
+        _ => report(1, "MySQL operation failed")?,
+    }
+}
+
+pub fn mysql_settings() -> str needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() != .Mysql { fail .Usage }
+    let version = sql"SELECT VERSION()".scalar<str>()?
+    let flush = sql"SELECT @@innodb_flush_log_at_trx_commit".scalar<i64>()?
+    let sync = sql"SELECT @@sync_binlog".scalar<i64>()?
+    let fk = sql"SELECT @@foreign_key_checks".scalar<i64>()?
+    let auto = sql"SELECT @@autocommit".scalar<i64>()?
+    let binary_log = sql"SELECT @@global.log_bin".scalar<i64>()?
+    if !version.starts_with("8.4.") || flush != 1 || sync != 1 || fk != 1 || auto != 1 || binary_log != 1 { fail .Usage }
+    "MySQL $version innodb_flush_log_at_trx_commit=$flush sync_binlog=$sync log_bin=$binary_log foreign_key_checks=$fk autocommit=$auto workers=1"
+}

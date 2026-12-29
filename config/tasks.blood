@@ -37,7 +37,7 @@ priv fn dispatch_task(args: [str]) -> u8
         return 0
     }
     if args[0] != "runner" || args.len() != 6 { return task_error(2, "usage")? }
-    if args[3].starts_with("pg:") || vamp_hemocortex.selected(args[3]) { return task_error(2, "tasks_require_sqlite")? }
+    if args[3].starts_with("mysql:") || args[3].starts_with("pg:") || vamp_hemocortex.selected(args[3]) { return task_error(2, "tasks_require_sqlite")? }
     let task = find_task(args[1]) ?? return task_error(2, "unknown_task")?
     let environment = args[2]
     let path = args[3]
