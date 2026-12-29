@@ -1,0 +1,117 @@
+namespace nightwire
+
+// F03 fixture version 1, seed 1. Public IDs and the clock are stable. Session
+// secrets come from the app, and are never persisted in the expected results.
+priv const EPOCH: i64 = 1735689600
+
+@derive(sql.Row)
+priv struct CastRow { id: i64, name: str }
+
+priv fn same_cast(rows: [CastRow], ids: [i64]) -> bool {
+    if rows.len() != 3 || ids.len() != 3 { return false }
+    for i in 0..3 {
+        if rows[i].id != ids[i] { return false }
+    }
+    rows[0].name == "Mira" && rows[1].name == "Sol" && rows[2].name == "Ren"
+}
+
+priv fn verify_cast() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let members = sql"SELECT id,name FROM members ORDER BY id".query_as<CastRow>()?
+    assert same_cast(members, [11, 22, 33])
+    assert !same_cast(members, [11, 22, 34])
+}
+
+priv fn prepare_fixture(path: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.r#test.Asserts } fails { sql.Error } {
+    assert database_action(.Prepare, path)?.applied == migrations().len()
+    assert database_action(.Prepare, path)?.applied == 0
+    provide { sql.sqlite.Open(path, .{}) } { verify_cast()? }
+}
+
+test "A01 preparing a new SQLite file twice leaves exactly the three known members" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("prepared.sqlite3")?
+        prepare_fixture(path)?
+        provide { sql.sqlite.Open(path, .{}) } { verify_cast()? }
+    }
+}
+
+priv fn rank_ids(jar: VisitorJar) -> str needs { http.App, std.r#test.Asserts } {
+    let ordered = ""
+    for path in ["/", "/page/2"] {
+        let html = read_page(jar, path)
+        let ids = html.split("<h1><a href=\"/stories/")
+        assert ids.len() == 2
+        let id = ids[1].split("\"")[0]
+        ordered = "$ordered/$id"
+    }
+    ordered
+}
+
+priv fn drive_fixture(jar: VisitorJar, other: VisitorJar)
+    needs { http.App, sql.Db, std.sys.Clock, std.sys.Clock.TestControl, std.r#test.Asserts } fails { sql.Error } {
+    let vote = FixtureAction { key: "Vote", second: 1, actor: 22, verb: "vote", target: 42 }
+    let again = FixtureAction { key: "SecondVote", second: 2, actor: 22, verb: "vote", target: 42 }
+    assert rank_ids(jar) == "/7/42"
+    let bats = read_page(jar, "/stories/7")
+    let moon = read_page(jar, "/stories/42")
+    assert bats.contains("Shared by Ren") && bats.contains("Upvote · 0")
+    assert moon.contains("Shared by Mira") && moon.contains("Upvote · 0")
+    assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 0
+    assert sql"SELECT COUNT(*) FROM comments".scalar<i64>()? == 0
+    let sol = follow(jar, rendered(moon, "/viewer", "actor", "${vote.actor}"))
+    assert sol.contains("Reading as Sol")
+    // The voted state hides the control. Model two tabs opened before the vote.
+    let form = rendered(read_page(jar, "/page/2"), "/stories/${vote.target}/${vote.verb}")
+    for row in [vote.clone(), vote.clone(), again] {
+        begin_action(row)
+        assert row.actor == vote.actor && row.target == vote.target && row.verb == vote.verb
+        assert follow(jar, form).contains("Upvoted · 1")
+        assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 1
+    }
+    assert rank_ids(jar) == "/42/7" && rank_ids(other) == "/7/42"
+    assert read_page(other, "/").contains("Reading as Mira")
+}
+
+priv fn observe_restart(jar: VisitorJar) -> str
+    needs { http.App, sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    verify_cast()?
+    let ordered = rank_ids(jar)
+    assert ordered == "/42/7"
+    assert read_page(jar, "/stories/7").contains("Upvote · 0")
+    assert read_page(jar, "/stories/42").contains("Upvoted · 1")
+    let member = sql"SELECT member FROM votes WHERE story=42".scalar<i64>()?
+    assert member == 22
+    let _ = follow(jar, rendered(read_page(jar, "/"), "/reset"))
+    assert rank_ids(jar) == "/7/42"
+    assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 0
+    "$ordered/$member"
+}
+
+test "A01 version 1 seed 1 repeats the same ordered observations after restart and reset" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let runs: Vec<str> = []
+        for name in ["first.sqlite3", "replay.sqlite3"] {
+            let path = dir.join(name)?
+            provide { std.sys.Clock.Test } {
+                std.sys.Clock.TestControl.advance(std.time.Duration { ns: EPOCH * 1_000_000_000 })
+                prepare_fixture(path)?
+                let jar = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+                    let first = new_jar()
+                    let second = new_jar()
+                    assert first.cookie != second.cookie
+                    drive_fixture(first, second)?
+                    first
+                }
+                provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+                    runs.push(observe_restart(jar)?)
+                }
+            }
+        }
+        assert runs.len() == 2 && runs[0] == runs[1]
+    }
+}

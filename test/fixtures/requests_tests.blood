@@ -1,0 +1,101 @@
+namespace nightwire
+
+// Each request key identifies an immutable row, including its payload. Retries
+// reuse both the row and the original rendered form, even after the UI changes.
+priv struct FixtureAction {
+    key: str, second: i64, actor: i64, verb: str, target: i64, payload: str = "",
+}
+
+priv fn begin_action(row: FixtureAction) needs { std.sys.Clock, std.sys.Clock.TestControl, std.r#test.Asserts } {
+    assert !row.key.is_empty() && row.actor != row.target
+    let ns = (EPOCH + row.second) * 1_000_000_000
+    let elapsed = std.sys.Clock.wall().ns
+    assert ns >= elapsed
+    std.sys.Clock.TestControl.advance(std.time.Duration { ns: ns - elapsed })
+    assert std.sys.Clock.wall().ns == ns
+}
+
+priv struct VisitorJar { cookie: str }
+priv struct Submission { path: str, fields: str }
+
+priv fn read_page(jar: VisitorJar, path: str, status: u16 = 200) -> str
+    needs { http.App, std.r#test.Asserts } {
+    let reply = http.call(.Get, path, "Cookie: ${jar.cookie}")
+    vamp_web.assert_status("GET", path, status, reply.status)
+    std.bytes.to_str(reply.body.as_bytes()) ?? ""
+}
+
+priv fn new_jar() -> VisitorJar needs { http.App, std.r#test.Asserts } {
+    let page = http.call(.Get, "/")
+    assert page.status == 200
+    let header = page.header("Set-Cookie") ?? ""
+    let cookie = header.split(";")[0].clone()
+    assert cookie.starts_with("nw=") && cookie.len() > "nw=".len()
+    VisitorJar { cookie }
+}
+
+priv fn attr(tag: str, key: str) -> str {
+    let start = tag.split_once(" $key=\"") ?? return ""
+    (start.after.split_once("\"") ?? return "").before.clone()
+}
+
+priv fn append_field(mut body: str, key: str, value: str) {
+    if !body.is_empty() { body.push("&") }
+    std.url.encode_form(mut body, key)
+    body.push("=")
+    std.url.encode_form(mut body, value)
+}
+
+// Recognize this app's double-quoted markup. Ignore buttons on other forms
+// and submit only the selected button plus the hidden controls in its form.
+priv fn rendered(html: str, path: str, button: str = "", value: str = "", note: str = "") -> Submission
+    needs { std.r#test.Asserts } {
+    for segment in html.split("<form ") {
+        let form = segment.split_once("</form>") ?? continue
+        let tag = form.before.split_once(">") ?? continue
+        let head = " ${tag.before}"
+        if attr(head, "method") != "post" || attr(head, "action") != path { continue }
+        let clicked = false
+        let buttons = tag.after.split_once("<button ") ?? continue
+        for part in buttons.after.split("<button ") {
+            let control = part.split_once(">") ?? continue
+            let open = " ${control.before}"
+            if attr(open, "name") == button && attr(open, "value") == value && attr(open, "type") != "button" {
+                clicked = true
+            }
+        }
+        if !clicked { continue }
+        let fields = ""
+        let input_found = false
+        let inputs = tag.after.split_once("<input ") ?? continue
+        for part in inputs.after.split("<input ") {
+            let control = part.split_once(">") ?? continue
+            let open = " ${control.before}"
+            let name = attr(open, "name")
+            if attr(open, "type") == "hidden" {
+                let contents = attr(open, "value")
+                assert !name.is_empty() && !contents.is_empty()
+                append_field(mut fields, name, contents)
+            } else if name == "body" {
+                input_found = true
+                append_field(mut fields, name, note)
+            }
+        }
+        assert input_found == !note.is_empty()
+        if !button.is_empty() { append_field(mut fields, button, value) }
+        return Submission { path: attr(head, "action"), fields }
+    }
+    assert false
+    Submission { path: "", fields: "" }
+}
+
+priv fn follow(jar: VisitorJar, form: Submission, status: u16 = 303) -> str
+    needs { http.App, std.r#test.Asserts } {
+    let headers = "Origin: http://localhost\r\nCookie: ${jar.cookie}\r\nContent-Type: application/x-www-form-urlencoded"
+    let reply = http.call(.Post, form.path, headers, form.fields)
+    vamp_web.assert_status("POST", form.path, status, reply.status)
+    if status != 303 { return std.bytes.to_str(reply.body.as_bytes()) ?? "" }
+    let destination = reply.header("Location") ?? ""
+    assert destination.starts_with("/") && !destination.starts_with("//")
+    read_page(jar, destination.split("#")[0])
+}
