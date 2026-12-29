@@ -1,0 +1,195 @@
+namespace nightwire
+
+priv fn form_proof(v: Viewer) -> str { "${v.proof}-${v.space}" }
+
+priv fn hidden(v: Viewer) -> html.Html {
+    let proof = form_proof(v)
+    html"<input type=\"hidden\" name=\"proof\" value=\"$proof\">"
+}
+
+priv fn sidebar(v: Viewer) -> html.Html {
+    let auth = hidden(v)
+    if v.shared {
+        return html"""
+        <aside>
+          <p class="kicker">Shared playground</p>
+          <h2>${v.name}</h2>
+          <p>Anyone in this room can see your links, votes and comments. The board resets at midnight UTC.</p>
+          <form method="post" action="/playground">$auth
+            <button class="outline" name="mode" value="leave">Return to private board</button>
+          </form>
+        </aside>
+        """
+    }
+    let button = if v.playground {
+        html"""
+        <form method="post" action="/playground" class="join">$auth
+          <p>Meet other readers on a shared board. Everyone there can see what you post.</p>
+          <button class="outline" name="mode" value="join">Join shared board</button>
+        </form>
+        """
+    } else { html.Html.empty() }
+    let choices: Vec<html.Html> = []
+    for choice in [(11i64, "Mira"), (22i64, "Sol"), (33i64, "Ren")] {
+        let (id, name) = choice
+        if id == v.member {
+            choices.push(html"<button class=\"picked\" aria-pressed=\"true\" type=\"button\">$name</button>")
+        } else {
+            choices.push(html"<button name=\"actor\" value=\"$id\" aria-pressed=\"false\">$name</button>")
+        }
+    }
+    let accounts = html.Html.concat(choices)
+    html"""
+    <aside>
+      <p class="kicker">Private sandbox</p>
+      <h2>Reading as ${v.name}</h2>
+      <p>Change seats to see both sides of a conversation. Only you can see this board.</p>
+      <form method="post" action="/viewer" class="characters">$auth $accounts</form>
+      $button
+      <details class="reset">
+        <summary>Reset private board</summary>
+        <p>Your links, votes and replies expire after 24 hours. Clear them now?</p>
+        <form action="/reset" method="post">$auth <button class="outline">Reset now</button></form>
+      </details>
+    </aside>
+    """
+}
+
+priv fn page(v: Viewer, title: str, content: html.Html) -> http.Response {
+    let side = sidebar(v)
+    let mode = if v.shared { "Shared" } else { "Private" }
+    let doc = html"""
+    <!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>$title · Nightwire</title>
+        <link rel="stylesheet" href="/assets/vamp.css">
+      </head>
+      <body>
+        <header><div class="wrap bar">
+          <a class="brand" href="/"><span class="seal" aria-hidden="true">✦</span>Nightwire</a>
+          <span class="mode">$mode · ${v.name}</span>
+          <a class="button" href="/submit">+ Post a link</a>
+        </div></header>
+        <main class="wrap">
+          <div class="deck"><a href="/">The night edition</a><span>✦</span><span>Links from the after hours</span></div>
+          <div class="columns"><section>$content</section>$side</div>
+        </main>
+        <footer class="wrap"><span>A Vampiric Web demo</span><a href="https://github.com/maplepreneur/nightwire">Source code ↗</a></footer>
+      </body>
+    </html>
+    """
+    http.Response.html(200, move doc)
+}
+
+priv fn story_card(v: Viewer, story: Story) -> html.Html {
+    let id = story.id
+    let source = html.Url.parse(story.url) ?? return html.Html.empty()
+    let host = link_host(story.url) ?? return html.Html.empty()
+    let auth = hidden(v)
+    let label = if story.replies == 1 { "1 comment" } else { "${story.replies} comments" }
+    let vote = if story.voted {
+        html"<span class=\"voted\">✓ Upvoted · ${story.points}</span>"
+    } else {
+        html"""
+          <form method="post" action="/stories/$id/vote">
+            $auth <button class="vote">▲ Upvote · ${story.points}</button>
+          </form>
+        """
+    }
+    let tone = if id % 2 == 0 { "art blue" } else { "art rose" }
+    html"""
+    <article class="story">
+      <div class="$tone" aria-hidden="true">
+        <i class="star">✦</i><i class="moon"></i>
+        <i class="bat one"></i><i class="bat two"></i><i class="bat three"></i>
+        <i class="skyline"></i><i class="spire"></i><i class="windows"></i>
+      </div>
+      <div class="copy">
+        <p class="kicker">Shared by ${story.author}</p>
+        <h1><a href="/stories/$id">${story.title}</a></h1>
+        <a href="$source" class="source" rel="nofollow noreferrer ugc">$host ↗</a>
+        <div class="actions">$vote <a href="/stories/$id#discussion">$label</a></div>
+      </div>
+    </article>
+    """
+}
+
+priv fn front_page(v: Viewer, story: Story, current: i64, total: i64) -> html.Html {
+    let card = story_card(v, story)
+    let previous = if current > 1 {
+        html"<a href=\"/page/${current - 1}\">← Previous</a>"
+    } else { html"<span class=\"off\">← Previous</span>" }
+    let next = if current < total {
+        html"<a href=\"/page/${current + 1}\">Next story →</a>"
+    } else { html"<span class=\"off\">Next story →</span>" }
+    html"""
+    $card
+    <nav class="pager" aria-label="Story pages">$previous <span>Rank $current of $total</span> $next</nav>
+    """
+}
+
+priv fn submit_form(v: Viewer) -> html.Html {
+    let auth = hidden(v)
+    html"""
+      <div class="story copy">
+        <p class="kicker"><a href="/">← Top stories</a></p>
+        <h1>Post a link</h1>
+        <form action="/stories" method="post" class="write">
+          $auth
+          <label>Headline<input type="text" required maxlength="160" name="title" placeholder="Midnight edition"></label>
+          <label>Link<input type="url" required maxlength="1024" name="url" pattern="https://.+" placeholder="https://example.org/story"></label>
+          <button class="button">Post as ${v.name}</button>
+        </form>
+      </div>
+    """
+}
+
+priv fn reply_box(v: Viewer, story: i64, parent: i64, label: str) -> html.Html {
+    let auth = hidden(v)
+    html"""
+      <form action="/stories/$story/comments" method="post" class="write">
+        $auth
+        <input type="hidden" name="parent" value="$parent">
+        <label>$label<textarea name="body" required maxlength="1200" rows="3" placeholder="Join the discussion…"></textarea></label>
+        <button class="button">Send as ${v.name}</button>
+      </form>
+    """
+}
+
+priv fn thread(v: Viewer, story: i64, comments: [Comment], parent: i64) -> html.Html {
+    let parts: Vec<html.Html> = []
+    for comment in comments {
+        if (comment.parent ?? 0) != parent { continue }
+        let children = thread(v, story, comments, comment.id)
+        let form = if comment.depth < 4 {
+            let box = reply_box(v, story, comment.id, "Reply to ${comment.author}")
+            html"<details><summary>Reply</summary>$box</details>"
+        } else { html.Html.empty() }
+        parts.push(html"""
+          <article class="comment" id="comment-${comment.id}">
+            <h3>${comment.author}</h3>
+            <p>${comment.body}</p>
+            $form $children
+          </article>
+        """)
+    }
+    html.Html.concat(parts)
+}
+
+priv fn discussion(v: Viewer, story: Story, comments: [Comment]) -> html.Html {
+    let card = story_card(v, story)
+    let new_comment = reply_box(v, story.id, 0, "Add a comment")
+    let tree = thread(v, story.id, comments, 0)
+    html"""
+    $card
+    <div id="discussion" class="discussion">
+      <h2>Discussion</h2>
+      $new_comment
+      $tree
+      <a href="/" class="return">← Top stories</a>
+    </div>
+    """
+}

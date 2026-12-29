@@ -1,0 +1,77 @@
+namespace nightwire
+
+@derive(sql.Row)
+priv struct Visit {
+    id: i64
+    proof: str
+    actor: i64
+    shared: bool
+    expires: i64
+}
+
+priv struct Viewer {
+    space: i64
+    member: i64
+    name: str
+    proof: str
+    shared: bool
+    playground: bool
+}
+
+priv fn nonce() -> str needs { std.sys.Random } fails { sql.Error } {
+    let bytes = std.sys.Random.bytes(32) ?? fail sql.Error.Internal
+    std.enc.hex_str(bytes)
+}
+
+priv fn visit_for(token: str, now: i64) -> Option<Visit> needs { sql.Db } fails { sql.Error } {
+    if token.len() != 64 { return .None }
+    sql"SELECT id, proof, actor, shared, expires FROM visits WHERE token = $token AND expires > $now".query_opt<Visit>()?
+}
+
+priv fn create_visit(token: str, now: i64) -> Visit needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let proof = nonce()?
+    let expires = now + 86_400
+    sql.tx_write(|mut tx: sql.Tx| -> Visit {
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql"DELETE FROM spaces WHERE expires <= $now".exec()?
+            let _ = sql"DELETE FROM visits WHERE expires <= $now".exec()?
+            let _ = sql"DELETE FROM members WHERE id >= 1000 AND NOT EXISTS
+                (SELECT 1 FROM visits WHERE id + 1000 = members.id)
+                AND NOT EXISTS (SELECT 1 FROM stories WHERE author = members.id)
+                AND NOT EXISTS (SELECT 1 FROM comments WHERE author = members.id)
+                AND NOT EXISTS (SELECT 1 FROM votes WHERE member = members.id)".exec()?
+            let visit = sql"INSERT INTO visits(token, proof, actor, expires) VALUES ($token, $proof, 11, $expires)
+                RETURNING id, proof, actor, shared, expires".returning_one<Visit>()?
+            seed_board(visit.id, expires)?
+            visit
+        }
+    })?
+}
+
+priv fn resolve_viewer(visit: Visit, now: i64, playground: bool) -> Viewer needs { sql.Db } fails { sql.Error } {
+    let shared = visit.shared && playground
+    // Negative days are shared generations. Positive visit IDs are always private.
+    let space = if shared { -(now / 86_400 + 1) } else { visit.id }
+    let member = if shared { visit.id + 1000 } else { visit.actor }
+    let name = sql"SELECT name FROM members WHERE id = $member".scalar<str>()?
+    Viewer { space, member, name, proof: visit.proof.clone(), shared, playground }
+}
+
+priv fn set_playground(visit: Visit, join: bool, now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    if join {
+        let member = visit.id + 1000
+        let name = "Bat $member"
+        let _ = sql"INSERT INTO members(id, name) VALUES ($member, $name) ON CONFLICT(id) DO NOTHING".exec()?
+        let day = now / 86_400 + 1
+        seed_board(-day, day * 86_400)?
+    }
+    let proof = nonce()?
+    let _ = sql"UPDATE visits SET shared = $join, proof = $proof WHERE id = ${visit.id}".exec()?
+}
+
+priv fn reset_space(visit: Visit) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let _ = sql"DELETE FROM spaces WHERE id = ${visit.id}".exec()?
+    seed_board(visit.id, visit.expires)?
+    let proof = nonce()?
+    let _ = sql"UPDATE visits SET actor = 11, proof = $proof WHERE id = ${visit.id}".exec()?
+}

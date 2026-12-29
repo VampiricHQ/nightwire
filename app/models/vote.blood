@@ -1,0 +1,7 @@
+namespace nightwire
+
+// Duplicate forms and two tabs racing for the same vote have identical outcomes.
+priv fn cast_vote(viewer: Viewer, id: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO votes(space, story, member) VALUES (${viewer.space}, $id, ${viewer.member})
+        ON CONFLICT(space, story, member) DO NOTHING".exec()?
+}

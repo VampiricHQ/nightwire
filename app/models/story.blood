@@ -1,0 +1,53 @@
+namespace nightwire
+
+@derive(sql.Row)
+priv struct Story {
+    id: i64
+    title: str
+    url: str
+    author: str
+    points: i64
+    replies: i64
+    voted: bool
+}
+
+priv fn visible_story(viewer: Viewer, id: i64, offset: i64 = 0) -> Option<Story>
+    needs { sql.Db } fails { sql.Error } {
+    if offset < 0 || id < 0 { return .None }
+    sql"SELECT s.id, s.title, s.url, m.name AS author,
+            (SELECT count(*) FROM votes WHERE space = s.space AND story = s.id) AS points,
+            (SELECT count(*) FROM comments WHERE space = s.space AND story = s.id) AS replies,
+            EXISTS(SELECT 1 FROM votes WHERE space = s.space AND story = s.id AND member = ${viewer.member}) AS voted
+        FROM stories s JOIN members m ON m.id = s.author
+        WHERE s.space = ${viewer.space} AND ($id = 0 OR s.id = $id)
+        ORDER BY points DESC, s.id ASC LIMIT 1 OFFSET $offset".query_opt<Story>()?
+}
+
+priv fn story_count(space: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM stories WHERE space = $space".scalar<i64>()?
+}
+
+priv fn link_host(url: str) -> Option<str> {
+    if url.len() > 1024 || url.contains(" ") || url.contains("\\") || url.contains("\n") || url.contains("\r") || url.contains("\t") {
+        return .None
+    }
+    let bare = url.strip_prefix("https://") ?? return .None
+    let host = bare.split("/")[0].split("?")[0].split("#")[0].clone()
+    if !host.contains(".") || host.starts_with(".") || host.ends_with(".") || host.contains("..") { return .None }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' { return .None }
+    }
+    let _ = html.Url.parse(url) ?? return .None
+    .Some(host)
+}
+
+// The id is allocated while holding the write transaction that creates the story.
+priv fn publish_link(viewer: Viewer, title: str, url: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    if title.is_empty() || title.len() > 160 || link_host(url) is .None { fail .Usage }
+    if story_count(viewer.space)? >= 200 { fail .Constraint }
+    let id = sql"SELECT max(id)+1 FROM stories WHERE space = ${viewer.space}".scalar<i64>()?
+    let _ = sql"INSERT INTO stories(space, id, author, title, url) VALUES
+        (${viewer.space}, $id, ${viewer.member}, $title, $url)".exec()?
+    id
+}

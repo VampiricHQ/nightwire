@@ -1,0 +1,128 @@
+namespace nightwire
+
+test "a fresh browser gets a usable Nightwire front page" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let res = http.call(.Get, "/")
+        vamp_web.assert_status("GET", "/", 200, res.status)
+        assert res.headers.contains("Set-Cookie: nw=")
+        assert res.content_type == vamp_web.HTML_CONTENT_TYPE
+    }
+}
+
+priv struct Browser {
+    cookie: str
+    proof: str
+}
+
+priv fn markup(response: http.Response) -> str {
+    if response.body is .Text(body) { return body.clone() }
+    ""
+}
+
+priv fn visit_page(browser: Browser, path: str, expected: u16 = 200) -> str
+    needs { http.App, std.r#test.Asserts } {
+    let response = http.call(.Get, path, "Cookie: ${browser.cookie}")
+    vamp_web.assert_status("GET", path, expected, response.status)
+    markup(response)
+}
+
+priv fn proof_from(text: str) -> str needs { std.r#test.Asserts } {
+    let chunks = text.split("name=\"proof\" value=\"")
+    assert chunks.len() > 1
+    chunks[1].split("\"")[0].clone()
+}
+
+priv fn new_browser() -> Browser needs { http.App, std.r#test.Asserts } {
+    let res = http.call(.Get, "/")
+    assert res.status == 200
+    let cookie = res.headers.split("Set-Cookie: ")[1].split(";")[0].clone()
+    assert cookie.starts_with("nw=")
+    Browser { cookie, proof: proof_from(markup(res)) }
+}
+
+priv fn post_form(browser: Browser, path: str, fields: str, expected: u16 = 303) -> str
+    needs { http.App, std.r#test.Asserts } {
+    let headers = "Cookie: ${browser.cookie}\r\nContent-Type: application/x-www-form-urlencoded"
+    let response = http.call(.Post, path, headers, "proof=${browser.proof}$fields")
+    vamp_web.assert_status("POST", path, expected, response.status)
+    if response.status != 303 { return markup(response) }
+    let location = response.headers.split("Location: ")[1].split("\r\n")[0].split("#")[0]
+    visit_page(browser, location)
+}
+
+test "a link persists with escaped title and author and is confined to its private board" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        for _ in 0..2 { for query in seed_app() { let _ = query.exec()? } }
+        assert sql"SELECT count(*) FROM members".scalar<i64>()? == 3
+        let mira = new_browser()
+        let other = new_browser()
+        let _ = post_form(mira, "/stories", "&title=Oops&url=javascript%3Aalert%281%29", 422)
+        let _ = post_form(mira, "/stories", "&title=Oops&title=conflict&url=https%3A%2F%2Fexample.org", 422)
+        let html = post_form(mira, "/stories", "&title=Midnight+edition+%3Cb%3E&url=https%3A%2F%2Fexample.org")
+        assert html.contains("Midnight edition &lt;b&gt;") && html.contains("Shared by Mira")
+        assert visit_page(mira, "/stories/43").contains("Midnight edition")
+        let _ = visit_page(other, "/stories/43", 404)
+        let _ = visit_page(other, "/page/3", 404)
+        assert sql"SELECT count(*) FROM stories WHERE id = 43".scalar<i64>()? == 1
+        let impostor = Browser { cookie: other.cookie.clone(), proof: mira.proof.clone() }
+        let _ = post_form(impostor, "/reset", "", 403)
+        let _ = post_form(mira, "/reset", "")
+        let _ = visit_page(mira, "/stories/43", 404)
+        let _ = post_form(mira, "/stories/42/vote", "", 403)
+    }
+}
+
+test "stable ranks, single vote per actor, nested replies and foreign thread rejection" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let b = new_browser()
+        assert visit_page(b, "/").contains("href=\"/stories/7\"")
+        assert visit_page(b, "/page/2").contains("href=\"/stories/42\"")
+        let sol = post_form(b, "/viewer", "&actor=22")
+        b.proof = proof_from(sol)
+        assert sol.contains("Reading as Sol")
+        for _ in 0..2 {
+            assert post_form(b, "/stories/42/vote", "").contains("Upvoted · 1")
+        }
+        assert sql"SELECT count(*) FROM votes WHERE member = 22 AND story = 42".scalar<i64>()? == 1
+        assert visit_page(b, "/").contains("href=\"/stories/42\"")
+        assert visit_page(b, "/page/2").contains("href=\"/stories/7\"")
+        let _ = post_form(b, "/stories/42/comments", "&parent=0&body=First+comment")
+        let thread = post_form(b, "/stories/42/comments", "&parent=1&body=Nested+reply")
+        assert thread.contains("First comment") && thread.split("Nested reply").len() == 2
+        assert sql"SELECT parent FROM comments WHERE id = 2".scalar<i64>()? == 1
+        let _ = post_form(b, "/stories/7/comments", "&parent=1&body=Wrong+thread", 422)
+        assert sql"SELECT count(*) FROM comments".scalar<i64>()? == 2
+        assert !visit_page(b, "/stories/7").contains("Nested reply")
+        assert (try sql"INSERT INTO comments(space, story, id, parent, author, body, depth)
+            VALUES(1, 7, 3, 1, 22, 'Bad parent', 1)".exec()) is .Err(.ForeignKeyViolation)
+    }
+}
+
+test "joining shared play keeps private boards, identities and reset controls separate" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory,
+              Application(.{ playground: true }, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let a = new_browser()
+        let b = new_browser()
+        let c = new_browser()
+        let _ = post_form(a, "/stories/7/vote", "")
+        a.proof = proof_from(post_form(a, "/playground", "&mode=join"))
+        b.proof = proof_from(post_form(b, "/playground", "&mode=join"))
+        let _ = post_form(a, "/reset", "", 422)
+        let _ = post_form(a, "/viewer", "&actor=11", 422)
+        let _ = post_form(a, "/stories/42/vote", "")
+        let _ = post_form(b, "/stories/42/vote", "")
+        assert visit_page(a, "/").contains("Upvoted · 2")
+        assert !visit_page(c, "/stories/42").contains("Upvoted")
+        let private = post_form(a, "/playground", "&mode=leave")
+        assert private.contains("Reading as Mira") && private.contains("Upvoted · 1")
+        let _ = post_form(a, "/stories/42/vote", "", 403)
+        a.proof = proof_from(private)
+        let _ = post_form(a, "/reset", "")
+        assert visit_page(b, "/").contains("Upvoted · 2")
+        assert !visit_page(a, "/").contains("Upvoted")
+    }
+}

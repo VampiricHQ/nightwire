@@ -1,0 +1,28 @@
+namespace vamp_web
+
+/// The application owns SQL. The CLI consumes only the ordered migration ledger.
+@derive(std.Json, Eq)
+pub struct MigrationInfo {
+    pub id: i64
+    pub name: str
+    pub state: str
+}
+
+@derive(std.Json, Eq)
+pub struct DatabaseReport {
+    pub exists: bool = true
+    pub applied: u64 = 0
+    pub migrations: Vec<MigrationInfo> = []
+    @std.Json(omit_empty) pub error: str = ""
+}
+
+/// A compensation may only follow the latest entry in a fully applied registry.
+pub fn DatabaseReport.can_compensate(report: DatabaseReport, version: u64, name: str) -> bool {
+    if !report.exists || !report.error.is_empty() || report.migrations.is_empty() { return false }
+    let latest = 0i64
+    for entry in report.migrations {
+        if entry.state != "applied" || entry.id <= latest { return false }
+        latest = entry.id
+    }
+    "$latest" == "$version" && report.migrations[report.migrations.len() - 1].name == name
+}

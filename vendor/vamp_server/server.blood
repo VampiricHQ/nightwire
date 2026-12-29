@@ -1,0 +1,74 @@
+namespace vamp_server
+
+@derive(Copy)
+pub struct Config {
+    pub port: u16 = 0,
+    pub max_connections: u64 = vamp_web.SERVER_CONNECTIONS,
+    pub max_body_bytes: u64 = 1_048_576,
+    pub read_ms: u64 = 15_000,
+    pub write_ms: u64 = 15_000,
+    pub drain_ms: u64 = 5_000,
+}
+
+pub fn bind(config: Config) -> (http.BoundServer, http.ServerHandle)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    bind_listener(config, false)?
+}
+
+priv fn bind_listener(config: Config, shared_port: bool) -> (http.BoundServer, http.ServerHandle)
+    needs { std.sys.Net } fails { std.sys.IoError } {
+    if config.max_connections == 0 || config.read_ms == 0 || config.write_ms == 0 {
+        fail std.sys.io(.Invalid, "server limits")
+    }
+    http.BoundServer.bind(.{
+        addr: http.LOOPBACK,
+        port: config.port,
+        reuseport: shared_port,
+        max_conns: config.max_connections,
+        drain_ms: config.drain_ms,
+        config: .{
+            max_body: config.max_body_bytes,
+            idle_ms: config.read_ms,
+            read_progress_ms: config.read_ms,
+            write_ms: config.write_ms,
+        },
+    })?
+}
+
+// Wait for the reactor to finish route compilation and signal and worker attachment.
+// On startup failure the handle signals completion without ever becoming ready.
+priv fn announce(handle: http.ServerHandle, limits: Option<vamp_web.ServerLimits>) -> bool needs { std.sys.Stdio } {
+    while !handle.is_ready() {
+        if handle.wait_timeout(1_000_000) || handle.is_stopping() { return true }
+    }
+    let line = std.json.encode(vamp_web.server_ready(handle.port(), limits))
+    let sent: Option<()> = try std.sys.Stdio.write_out_no_sigpipe("$line\n")
+    if sent is .None {
+        handle.shutdown()
+        return false
+    }
+    true
+}
+
+/// Call after storage and application startup checks. The caller owns the signal watcher.
+/// Blood clears readiness and drains admitted requests on shutdown or a terminal signal.
+pub fn serve(move server: http.BoundServer, signals: std.sys.SignalWatcher, limits: Option<vamp_web.ServerLimits> = .None)
+    needs { http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane,
+            std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.RouteConflict } {
+    let handle = server.handle()
+    defer handle.release()
+    scope {
+        let notice = fork { announce(handle, limits) }
+        try {
+            server.run_on_signals(signals)?
+        } catch {
+            err => {
+                let _ = std.tasks.Task.join_ok(move notice)
+                fail err
+            },
+        }
+        let sent = std.tasks.Task.join_ok(move notice)
+        if !sent { fail std.sys.io(.Invalid, "cannot announce readiness") }
+    }
+}

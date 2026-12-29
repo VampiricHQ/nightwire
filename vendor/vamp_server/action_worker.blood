@@ -1,0 +1,61 @@
+namespace vamp_server
+
+/// Transfer a complete buffered request to an app task that owns its database connection.
+pub struct ActionJob {
+    priv request: http.Request,
+    priv reply: std.sync.Sink<http.Response>,
+}
+
+pub fn discard_action(move job: ActionJob) {
+    let ActionJob { request, reply } = move job
+    request.rx.zeroize()
+    reply.release()
+}
+
+pub fn handle_actions(queue: std.sync.Channel<ActionJob>) needs { http.App } {
+    loop {
+        let job = queue.recv() ?? return
+        let ActionJob { request, reply } = move job
+        let response = http.App.handle(mut request)
+        request.rx.zeroize()
+        let _ = reply.try_send(move response)
+        reply.release()
+    }
+}
+
+priv fn unavailable() -> http.Response {
+    http.Response.status(503).with_header("Retry-After", "1")
+}
+
+/// WorkerHandler receives a single-use request detached from the connection.
+/// Transfer it whole so route parameters and body spans retain their backing
+/// bytes. The last owner must wipe the buffer, including on rejected sends.
+priv fn dispatch_action(queue: std.sync.Channel<ActionJob>, mut req: http.Request) -> http.Response {
+    let empty = http.Request { head: req.head, body_span: .{ off: 0, len: 0 }, rx: std.bytes.Bytes.new() }
+    let request = std.mem.replace(mut req, move empty)
+    let reply = std.sync.Channel.new<http.Response>(1)
+    defer reply.release()
+    let job = ActionJob { request: move request, reply: reply.sink() }
+    match queue.try_send(move job) {
+        .Ok(_) => (),
+        .Err(.Full { item }) => {
+            discard_action(move item)
+            return unavailable()
+        },
+        .Err(.Closed { item }) => {
+            discard_action(move item)
+            return unavailable()
+        },
+    }
+    match reply.recv_timeout(3_000_000_000) {
+        .Ok(response) => response,
+        .Err(_) => unavailable(),
+    }
+}
+
+pub layer ActionWorkers(queue: std.sync.Channel<ActionJob>): http.WorkerHandler {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.cancelled { return .Reply(unavailable()) }
+        .Reply(dispatch_action(queue, mut req))
+    }
+}

@@ -1,0 +1,5 @@
+namespace nightwire.inspector
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    nightwire.dispatch_metadata(std.os.args())?
+}

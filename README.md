@@ -1,0 +1,63 @@
+# Nightwire
+
+A tiny newspaper for the night shift. Submit a link, vote it onto the front page and follow a conversation through nested replies. This server-rendered [Vampiric Web](https://github.com/maplepreneur/vampiric-web) app uses Blood 0.0.24 and SQLite.
+
+The example runs from this checkout. It includes the Vampiric 0.0.1 web and server packages, a package lock, two migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
+
+## Start locally
+
+With Blood 0.0.24 and the Vampiric CLI on your path, run the following from the repository root.
+
+```sh
+vamp db prepare
+vamp server --port 3000 --workers 2
+```
+
+Open [Nightwire on loopback](http://127.0.0.1:3000/). Preparation installs three members. The first visit creates a private board with two stories. Restart with the same database and browser to revisit your changes. A private board expires 24 hours after creation.
+
+Without the CLI, use the native Blood entry point.
+
+```sh
+mkdir -p tmp
+blood build nightwire.main -o tmp/nightwire
+tmp/nightwire db prepare --database tmp/development.sqlite3
+tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
+```
+
+## Take a tour
+
+1. Start as Mira. Follow **Next story**. Story 7 precedes story 42 because their scores are tied and the smaller ID wins.
+2. Switch to Sol, return to the second story and vote. Follow **Top stories**. Story 42 now ranks first, with one point.
+3. Write a comment. Switch to Ren, visit the story and reply. Entering a second browser profile starts a separate board.
+4. Switch back to Mira. Choose **Post a link** and submit *Midnight edition* with `https://example.org/news`. The story page names the author. Use **Reset private board** to restore the original stories.
+
+### Try a shared board on loopback
+
+After preparing the database, start the native executable directly. The Vampiric CLI filters environment variables when starting the server.
+
+```sh
+blood build nightwire.main -o tmp/nightwire
+NIGHTWIRE_SHARED=1 tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
+```
+
+Join the shared board explicitly from two different browser profiles. Each receives a separate fictional identity. Cast a vote in one profile and reload the other. The shared edition changes at midnight UTC. Leaving it restores the private board. Expired records are collected when a new visitor starts a session.
+
+Shared mode is a local experiment. Use fictional content only. The app limits a board to 200 stories and a story to 100 comments with four reply levels. Public moderation, rate limits, automatic browser updates, Hemocortex integration and comparative benchmarks remain future work. Keep the app on loopback.
+
+## Implementation
+
+- [Routes](config/routes.blood) map GET and POST requests to [stories](app/controllers/stories.blood). A random HttpOnly cookie identifies the visitor. POST requests require a form proof bound to the current board.
+- [Migrations](db/migrate/) define composite keys that keep stories, votes and parent comments on the same board. [Fixture v1](db/seeds.blood) gives every new board the same starting order.
+- [Models](app/models/) resolve the active identity on the server. A vote uses a unique database key. Changing character, switching mode or resetting invalidates earlier forms.
+- [Views](app/views/stories.blood) use typed HTML. The [stylesheet](public/assets/vamp.css) is plain CSS served through the framework’s built-in stylesheet route. Run `vamp assets build` after changes if using a fingerprint manifest.
+- [Vampiric sources](vendor/) were generated with `vamp new nightwire --full-stack --no-wasm`. See the [framework license](vendor/LICENSE).
+
+## Verification
+
+```sh
+blood check --frozen
+blood lint
+blood test --engine native
+```
+
+[Request tests](test/stories_tests.blood) submit forms, follow redirects and inspect stored rows. [Worker tests](test/worker_tests.blood) race two connections against a temporary file, reopen it, and simulate expiration using a controlled clock. No test uses the development database.

@@ -1,0 +1,132 @@
+namespace nightwire
+
+priv fn visitor_token(req: http.Request) -> str {
+    let raw = req.header("Cookie") ?? return ""
+    for cookie in raw.split(";") {
+        let token = cookie.trim().strip_prefix("nw=") ?? continue
+        return token.clone()
+    }
+    ""
+}
+
+priv fn go(to: str) -> http.Response {
+    http.Response.empty(303).with_header("Location", to)
+}
+
+priv fn request_id(req: http.Request) -> i64 fails { sql.Error } {
+    vamp_web.positive_id(req.param(0) ?? "") ?? fail sql.Error.NotFound
+}
+
+priv fn view_page(req: http.Request, action: str, viewer: Viewer) -> http.Response
+    needs { sql.Db } fails { sql.Error } {
+    if action == "submit" { return page(viewer, "Post a link", submit_form(viewer)) }
+    if action == "story" {
+        let story = visible_story(viewer, request_id(req)?)? ?? fail sql.Error.NotFound
+        let comments = visible_comments(viewer, story.id)?
+        return page(viewer, story.title, discussion(viewer, story, comments))
+    }
+    let current = if action == "page" { request_id(req)? } else { 1i64 }
+    let story = visible_story(viewer, 0, current - 1)? ?? fail sql.Error.NotFound
+    page(viewer, "Top stories", front_page(viewer, story, current, story_count(viewer.space)?))
+}
+
+priv fn form_fields(req: http.Request, names: [str]) -> Vec<str> fails { sql.Error } {
+    let form = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail sql.Error.Usage
+    let pairs = http.parse_query_pairs(form) ?? fail sql.Error.Usage
+    vamp_web.checked_fields(pairs, names) ?? fail sql.Error.Usage
+}
+
+priv fn respond_to_form(req: http.Request, action: str, visit: Visit, now: i64, playground: bool)
+    -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let v = resolve_viewer(visit, now, playground)?
+    let fields = match action {
+        "publish" => form_fields(req, ["proof", "title", "url"])?,
+        "viewer" => form_fields(req, ["proof", "actor"])?,
+        "comment" => form_fields(req, ["proof", "parent", "body"])?,
+        "playground" => form_fields(req, ["proof", "mode"])?,
+        _ => form_fields(req, ["proof"])?,
+    }
+    if fields[0] != form_proof(v) { return http.Response.text(403, "This form has expired. Refresh the page.") }
+    if action == "viewer" {
+        let actor = vamp_web.positive_id(fields[1]) ?? fail sql.Error.Usage
+        if v.shared || (actor != 11 && actor != 22 && actor != 33) { fail .Usage }
+        let proof = nonce()?
+        let _ = sql"UPDATE visits SET actor = $actor, proof = $proof WHERE id = ${visit.id}".exec()?
+        return go("/")
+    }
+    if action == "playground" {
+        if !playground || (fields[1] != "join" && fields[1] != "leave") { fail .Usage }
+        set_playground(visit, fields[1] == "join", now)?
+        return go("/")
+    }
+    if action == "reset" {
+        if v.shared { fail .Usage }
+        reset_space(visit)?
+        return go("/")
+    }
+    if action == "publish" {
+        let id = publish_link(v, fields[1].trim(), fields[2].trim())?
+        return go("/stories/$id")
+    }
+    let id = request_id(req)?
+    if visible_story(v, id)? is .None { fail .NotFound }
+    if action == "vote" {
+        let _ = cast_vote(v, id)?
+        return go("/stories/$id")
+    }
+    if action != "comment" { fail .NotFound }
+    let parent = if fields[1] == "0" { 0i64 } else { vamp_web.positive_id(fields[1]) ?? fail sql.Error.Usage }
+    let comment = leave_comment(v, id, parent, fields[2].trim())?
+    go("/stories/$id#comment-$comment")
+}
+
+priv fn dispatch_stories(req: http.Request, action: str, playground: bool) -> http.Response
+    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let token = visitor_token(req)
+    if req.head.method == .Post {
+        // Resolve the character and form proof again under the same write lock as the mutation.
+        return sql.tx_write(|mut tx: sql.Tx| -> http.Response {
+            provide { sql.InTx(tx.id()) } {
+                let .Some(visit) = visit_for(token, now)? else { return http.Response.status(403) }
+                respond_to_form(req, action, visit, now, playground)?
+            }
+        })?
+    }
+    let found = visit_for(token, now)?
+    let fresh = if found is .None { nonce()? } else { "" }
+    let visit = match found {
+        .Some(value) => value.clone(),
+        .None => create_visit(fresh, now)?,
+    }
+    let v = resolve_viewer(visit, now, playground)?
+    if v.shared && story_count(v.space)? == 0 {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } { seed_board(v.space, -v.space * 86_400)? }
+        })?
+    }
+    let res = view_page(req, action, v)?
+    if !fresh.is_empty() {
+        return res.with_header("Set-Cookie", "nw=$fresh; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400")
+    }
+    res
+}
+
+priv fn stories_response(req: http.Request, action: str, playground: bool) -> http.Response
+    needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    let response = try {
+        dispatch_stories(req, action, playground)?
+    } catch {
+        sql.Error.Usage => http.Response.text(422, "Check the form fields and try again."),
+        sql.Error.Constraint => http.Response.text(422, "The board or thread has reached its limit."),
+        sql.Error.ForeignKeyViolation => http.Response.text(422, "Reply to a comment on this story."),
+        sql.Error.NotFound => http.Response.text(404, "This page is not on your board."),
+        sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => http.Response.text(503, "Please try again."),
+        sql.Error.UniqueViolation | sql.Error.Transaction => http.Response.text(409, "Refresh and try again."),
+        sql.Error.Syntax { .. } | sql.Error.Decode | sql.Error.Internal | sql.Error.MigrationMismatch { .. } =>
+            http.Response.text(500, "Unable to load Nightwire."),
+    }
+    response.with_header("Cache-Control", "private, no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Frame-Options", "DENY")
+}

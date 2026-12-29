@@ -1,0 +1,70 @@
+namespace nightwire
+
+priv fn worker_vote(path: str, visitor: Browser, ready: std.sync.Channel<bool>, start: std.sync.Channel<bool>)
+    -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, .{ busy_ms: 2000 }), Application(.{}, app_routes(false)) } {
+        if !(ready.try_send(true) is .Ok) { return false }
+        if !(start.recv_timeout(5_000_000_000) is .Ok) { return false }
+        let headers = "Cookie: ${visitor.cookie}\r\nContent-Type: application/x-www-form-urlencoded"
+        http.call(.Post, "/stories/42/vote", headers, "proof=${visitor.proof}").status == 303
+    }
+}
+
+test "two worker connections race Sol's vote and the result survives a database reopen" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("nightwire.sqlite3")?
+        let sol = provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+            assert sql.migrate(migrations())? == 2
+            assert sql.migrate(migrations())? == 0
+            let b = new_browser()
+            b.proof = proof_from(post_form(b, "/viewer", "&actor=22"))
+            b
+        }
+        let ready = std.sync.Channel.new<bool>(2)
+        let start = std.sync.Channel.new<bool>(2)
+        defer ready.release()
+        defer start.release()
+        scope {
+            let a = fork { worker_vote(path, sol, ready, start) ?? false }
+            let b = fork { worker_vote(path, sol, ready, start) ?? false }
+            assert ready.recv_timeout(5_000_000_000) is .Ok
+            assert ready.recv_timeout(5_000_000_000) is .Ok
+            assert start.try_send(true) is .Ok
+            assert start.try_send(true) is .Ok
+            assert std.tasks.Task.join_ok(move a)
+            assert std.tasks.Task.join_ok(move b)
+        }
+        provide { sql.sqlite.Open(path, .{}), Application(.{}, app_routes(false)) } {
+            assert sql"SELECT count(*) FROM votes WHERE story = 42 AND member = 22".scalar<i64>()? == 1
+            assert visit_page(sol, "/").contains("Upvoted · 1")
+            assert visit_page(sol, "/page/2").contains("/stories/7")
+        }
+    }
+}
+
+test "a shared reset rejects stale forms and a private visitor expires independently" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Application(.{ playground: true }, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        std.sys.Clock.Test.advance(std.time.seconds(86_390))
+        let b = new_browser()
+        let _ = post_form(b, "/stories/7/vote", "")
+        b.proof = proof_from(post_form(b, "/playground", "&mode=join"))
+        let _ = post_form(b, "/stories/42/vote", "")
+        std.sys.Clock.Test.advance(std.time.seconds(12))
+        let _ = post_form(b, "/stories/42/vote", "", 403)
+        let renewed = visit_page(b, "/")
+        assert !renewed.contains("Upvoted")
+        b.proof = proof_from(renewed)
+        let private = post_form(b, "/playground", "&mode=leave")
+        assert private.contains("Upvoted · 1")
+        b.proof = proof_from(private)
+        std.sys.Clock.Test.advance(std.time.seconds(86_400))
+        let _ = post_form(b, "/stories/7/vote", "", 403)
+        let fresh = new_browser()
+        assert !visit_page(fresh, "/").contains("Upvoted")
+        assert sql"SELECT count(*) FROM votes".scalar<i64>()? == 0
+        assert sql"SELECT count(*) FROM visits".scalar<i64>()? == 1
+    }
+}

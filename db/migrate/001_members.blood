@@ -1,0 +1,20 @@
+namespace nightwire
+
+priv fn members_001() -> sql.Migration {
+    sql.Migration {
+        version: 1, name: "members",
+        up: "CREATE TABLE members (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+             INSERT INTO members(id, name) VALUES (11, 'Mira'), (22, 'Sol'), (33, 'Ren');
+             CREATE TABLE spaces (id INTEGER PRIMARY KEY, expires INTEGER NOT NULL);
+             CREATE TABLE visits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token TEXT NOT NULL UNIQUE,
+                proof TEXT NOT NULL,
+                actor INTEGER NOT NULL REFERENCES members(id),
+                shared INTEGER NOT NULL DEFAULT 0,
+                expires INTEGER NOT NULL
+             );
+             CREATE INDEX visit_expiry ON visits(expires);
+             CREATE INDEX space_expiry ON spaces(expires)",
+    }
+}
