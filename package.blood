@@ -4,13 +4,14 @@ Package {
     entry: "nightwire.main"
     caps: [.Clock, .Fs, .Stdio, .Net, .Process, .Random, .Scheduler, .Env]
     deps: [
-        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/maplepreneur/vamp_hemocortex.git", rev: "c890128fdb74caa48fc939b122a75e6fc558a5e5" }, caps: [.Clock, .Fs, .Net] },
+        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/maplepreneur/vamp_hemocortex.git", rev: "8c93bdef18e76b78554291e8489727393303f9e9" }, caps: [.Clock, .Fs, .Net] },
         Dep { name: "vamp_public", caps: [] },
         Dep { name: "vamp_web", caps: [] },
         Dep { name: "vamp_server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
         Dep { name: "html", source: .Blood },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] },
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
     ]
 }

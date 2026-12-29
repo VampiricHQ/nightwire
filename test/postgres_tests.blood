@@ -1,0 +1,100 @@
+namespace nightwire
+
+// Opt-in only. Supply six fresh, isolated databases on a disposable loopback server.
+@timeout(ms: 120_000)
+test "PostgreSQL Nightwire request journeys, expiry, racing votes and reopen" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live,
+              std.sys.Dns.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.tasks.PoolTasks } {
+        if std.sys.Env.var("NIGHTWIRE_TEST_PG") != .Some("1") {
+            std.r#test.skip("requires a disposable loopback test instance")
+        }
+        let port = std.num.parse_u16(std.sys.Env.var("NIGHTWIRE_PG_PORT") ?? "") ?? fail sql.Error.Usage
+        let password = std.sys.Env.var("NIGHTWIRE_PG_PASSWORD") ?? fail sql.Error.Usage
+        let prefix = std.sys.Env.var("NIGHTWIRE_PG_PREFIX") ?? fail sql.Error.Usage
+        if prefix.is_empty() || port == 0 || password.is_empty() { fail sql.Error.Usage }
+        for scenario in ["front", "publish", "thread", "shared", "expiry", "race"] {
+            let pool = sql.pg.PoolConfig {
+                pg: .{ host: "127.0.0.1", port, user: "nightprobe", password: password.clone(),
+                       database: "$prefix$scenario", sslmode: .Disable, connect_timeout_ms: 3000 },
+                max_size: 2, acquire_timeout_ms: 500, test_on_checkout: true,
+            }
+            let sol = Browser { cookie: "", proof: "" }
+            provide { sql.pg.Open(pool), Application(.{ postgres: true }, app_routes(false)) } {
+                assert sql.Db.dialect() == .Postgres
+                assert sql"SELECT current_setting('fsync')".scalar<str>()? == "on"
+                assert sql"SELECT current_setting('synchronous_commit')".scalar<str>()? == "on"
+                assert sql"SELECT current_setting('full_page_writes')".scalar<str>()? == "on"
+                if schema_ready(true)? { fail sql.Error.Usage }
+                if scenario == "front" { front_page_check(true)? }
+                if scenario == "publish" { publish_check(true)? }
+                if scenario == "thread" { thread_check(true)? }
+                if scenario == "shared" { shared_check(true)? }
+                if scenario == "expiry" { provide { std.sys.Clock.Test } { expiry_check(true)? } }
+                if scenario == "race" { sol = postgres_race(pool)? }
+                assert http.call(.Get, "/ready").status == 200
+            }
+            provide { sql.pg.Open(pool), Application(.{ postgres: true }, app_routes(false)) } {
+                assert sql.migrate(migrations(true))? == 0
+                assert schema_ready(true)?
+                assert sql"SELECT COUNT(*) FROM members WHERE id IN (11,22,33)".scalar<i64>()? == 3
+                if scenario == "race" {
+                    assert sql"SELECT count(*) FROM votes WHERE story = 42 AND member = 22".scalar<i64>()? == 1
+                    assert sql"SELECT count(*) FROM votes".scalar<i64>()? == 1
+                    assert sql"SELECT count(*) FROM comments".scalar<i64>()? == 0
+                    assert visit_page(sol, "/").contains("Upvoted · 1")
+                    assert visit_page(sol, "/page/2").contains("/stories/7")
+                }
+            }
+        }
+    }
+}
+
+priv fn pg_vote(pool: sql.pg.PoolConfig, visitor: Browser, ready: std.sync.Channel<bool>, start: std.sync.Channel<bool>)
+    -> bool needs { std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots }
+    fails { sql.Error } {
+    provide { sql.pg.Open(pool), Application(.{ postgres: true }, app_routes(false)) } {
+        let _ = sql"SELECT 1".scalar<i64>()?
+        if !(ready.try_send(true) is .Ok) { return false }
+        if !(start.recv_timeout(5_000_000_000) is .Ok) { return false }
+        let headers = "Cookie: ${visitor.cookie}\r\nContent-Type: application/x-www-form-urlencoded"
+        http.call(.Post, "/stories/42/vote", headers, "proof=${visitor.proof}").status == 303
+    }
+}
+
+priv fn postgres_race(pool: sql.pg.PoolConfig) -> Browser
+    needs { sql.Db, http.App, std.r#test.Asserts, std.sys.Clock, std.sys.Random,
+            std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks } fails { sql.Error } {
+    assert sql.migrate(migrations(true))? == 2
+    let sol = new_browser()
+    sol.proof = proof_from(post_form(sol, "/viewer", "&actor=22"))
+    let ready = std.sync.Channel.new<bool>(2)
+    let start = std.sync.Channel.new<bool>(2)
+    defer ready.release()
+    defer start.release()
+    scope {
+        let a = fork { pg_vote(pool, sol, ready, start) ?? false }
+        let b = fork { pg_vote(pool, sol, ready, start) ?? false }
+        let first = ready.recv_timeout(5_000_000_000)
+        let second = ready.recv_timeout(5_000_000_000)
+        let _ = start.try_send(true)
+        let _ = start.try_send(true)
+        let left = std.tasks.Task.join_ok(move a)
+        let right = std.tasks.Task.join_ok(move b)
+        assert first is .Ok(true) && second is .Ok(true)
+        assert left && right
+    }
+    assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 1
+    assert (try sql"INSERT INTO votes VALUES (1,42,22)".exec()) is .Err(.UniqueViolation)
+    assert (try sql"INSERT INTO votes VALUES (1,42,99)".exec()) is .Err(.ForeignKeyViolation)
+    let note = "Sol’s moon"
+    let rollback = try sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql"INSERT INTO comments(space,story,id,parent,author,body,depth) VALUES (1,42,1,NULL,22,$note,0)".exec()?
+            let _ = sql"INSERT INTO comments(space,story,id,parent,author,body,depth) VALUES (1,42,2,1,11,'reply',1)".exec()?
+            if sql"SELECT body FROM comments WHERE parent IS NULL".scalar<str>()? != note { fail sql.Error.Internal }
+            fail sql.Error.Transaction
+        }
+    })
+    assert rollback is .Err(.Transaction)
+    sol
+}

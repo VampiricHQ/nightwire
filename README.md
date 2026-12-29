@@ -1,6 +1,6 @@
 # Nightwire
 
-A tiny newspaper for the night shift. Submit a link, vote it onto the front page and follow a conversation through nested replies. This server-rendered [Vampiric Web](https://github.com/maplepreneur/vampiric-web) app uses Blood 0.0.24. SQLite is the default. The same queries work with [Hemocortex](https://github.com/maplepreneur/hemocortex) embedded or over loopback.
+A tiny newspaper for the night shift. Submit a link, vote it onto the front page and follow a conversation through nested replies. This server-rendered [Vampiric Web](https://github.com/maplepreneur/vampiric-web) app uses Blood 0.0.24. SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The same queries work with [Hemocortex](https://github.com/maplepreneur/hemocortex) embedded or over loopback.
 
 The example runs from this checkout. It includes the Vampiric 0.0.1 web and server packages, a package lock, two migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
 

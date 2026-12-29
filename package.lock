@@ -13,7 +13,7 @@ Lock {
       name: "hc_client"
       url: "https://github.com/maplepreneur/hemocortex.git"
       version: "0.0.1"
-      commit: "1e913714fc421be1bb62457d39b937dfd7847171"
+      commit: "1e578830be1b2e982eafa3c03c0da2ed677e933b"
       hash: "blake3:2cf72c09a8765879581c2f74cb51494fea6a6c134f4cf17d57341c2ff1267361"
       path: "client"
       deps: ["sql"]
@@ -23,7 +23,7 @@ Lock {
       name: "hc_server"
       url: "https://github.com/maplepreneur/hemocortex.git"
       version: "0.0.1"
-      commit: "1e913714fc421be1bb62457d39b937dfd7847171"
+      commit: "1e578830be1b2e982eafa3c03c0da2ed677e933b"
       hash: "blake3:ebc97975c0a4c5dc2a1ff2a909371b9d812bcbd1f0e3f9ed078de212f1baf247"
       path: "server"
       deps: ["hc_client", "hemocortex", "sql"]
@@ -33,8 +33,8 @@ Lock {
       name: "hemocortex"
       url: "https://github.com/maplepreneur/hemocortex.git"
       version: "0.0.1"
-      commit: "1e913714fc421be1bb62457d39b937dfd7847171"
-      hash: "blake3:8f233518570733175d23106779d76bf26981699223dcfd694ea46f7b6def4f67"
+      commit: "1e578830be1b2e982eafa3c03c0da2ed677e933b"
+      hash: "blake3:db5d797c3f98f131f3be9798948ee7658bf3a35b7ccf6bbf8bf4b8ec5dab6c1b"
       path: "engine"
       deps: ["sql"]
       caps: [.Clock, .Fs]
@@ -60,6 +60,24 @@ Lock {
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     }
     LockedDep {
+      name: "pg"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+      hash: "blake3:854971afead1fa0956477338535c64bc2bf749237a85a15d47c0b27dc4e1f7af"
+      path: "pkg/pg"
+      deps: ["tls", "tls.io"]
+      caps: [.Clock, .Fs, .Net, .Random]
+    }
+    LockedDep {
+      name: "pool"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+      hash: "blake3:9ce12f36af4f3d80dd37431fd7c5f24d68ae0c55bf3a2cff37c7d1f805b652e0"
+      path: "pkg/pool"
+    }
+    LockedDep {
       name: "schedule"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -77,6 +95,17 @@ Lock {
       hash: "blake3:66e201234911c1ae2f3455c628c02e4b4d70c86ef8803deec1b83829155a67a0"
       path: "pkg/sql"
       caps: [.Clock]
+    }
+    LockedDep {
+      name: "sql.pg"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.24"
+      commit: "41b020de0f8213cccfbd1d538d937ca0eb4b9c1a"
+      hash: "blake3:b7d3026a9959b427460c8ea9fa871c1d1e7f0d5493293994d50af3cfc0c00429"
+      path: "pkg/sql/pg"
+      deps: ["pg", "pool", "sql", "tls"]
+      caps: [.Clock, .Fs, .Net, .Random]
     }
     LockedDep {
       name: "sql.sqlite"
@@ -122,8 +151,8 @@ Lock {
       name: "vamp_hemocortex"
       url: "https://github.com/maplepreneur/vamp_hemocortex.git"
       version: "0.0.1"
-      commit: "c890128fdb74caa48fc939b122a75e6fc558a5e5"
-      hash: "blake3:733e7f3ce60ab42f253eaa25906f4f22d26a2de45f9d2d3919762691c9a3029c"
+      commit: "8c93bdef18e76b78554291e8489727393303f9e9"
+      hash: "blake3:3cb988c496f839db41d85c015a7cc9a36d5a0ffa411883c3e5c43c486b0bd589"
       deps: ["hc_client", "hemocortex", "sql"]
       caps: [.Clock, .Fs, .Net]
     }

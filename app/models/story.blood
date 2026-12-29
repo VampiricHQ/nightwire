@@ -17,12 +17,13 @@ priv fn visible_story(viewer: Viewer, id: i64, offset: i64 = 0) -> Option<Story>
     // Count each vote and reply once even when the outer joins multiply rows.
     sql"SELECT s.id, s.title, s.url, m.name AS author,
             count(DISTINCT v.member) AS points, count(DISTINCT c.id) AS replies,
-            max(coalesce(v.member = ${viewer.member}, FALSE)) AS voted
+            mine.member IS NOT NULL AS voted
         FROM stories s JOIN members m ON m.id = s.author
+        LEFT JOIN votes mine ON mine.space = s.space AND mine.story = s.id AND mine.member = ${viewer.member}
         LEFT JOIN votes v ON v.space = s.space AND v.story = s.id
         LEFT JOIN comments c ON c.space = s.space AND c.story = s.id
         WHERE s.space = ${viewer.space} AND ($id = 0 OR s.id = $id)
-        GROUP BY s.id, s.title, s.url, m.name
+        GROUP BY s.id, s.title, s.url, m.name, (mine.member IS NOT NULL)
         ORDER BY points DESC, s.id ASC LIMIT 1 OFFSET $offset".query_opt<Story>()?
 }
 

@@ -4,11 +4,11 @@ test "a fresh browser gets a usable Nightwire front page" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { front_page_check()? }
 }
 
-priv fn front_page_check() needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
-    provide { Application(.{}, app_routes(false)) } {
-        assert !schema_ready()?
-        assert sql.migrate(migrations())? == 2 && schema_ready()?
-        assert sql.migrate(migrations())? == 0
+priv fn front_page_check(postgres: bool = false) needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    provide { Application(.{ postgres }, app_routes(false)) } {
+        assert !schema_ready(postgres)?
+        assert sql.migrate(migrations(postgres))? == 2 && schema_ready(postgres)?
+        assert sql.migrate(migrations(postgres))? == 0
         let res = http.call(.Get, "/")
         vamp_web.assert_status("GET", "/", 200, res.status)
         assert res.headers.contains("Set-Cookie: nw=")
@@ -61,9 +61,9 @@ test "a link persists with escaped title and author and is confined to its priva
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { publish_check()? }
 }
 
-priv fn publish_check() needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
-    provide { Application(.{}, app_routes(false)) } {
-        let _ = sql.migrate(migrations())?
+priv fn publish_check(postgres: bool = false) needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    provide { Application(.{ postgres }, app_routes(false)) } {
+        let _ = sql.migrate(migrations(postgres))?
         for _ in 0..2 { for query in seed_app() { let _ = query.exec()? } }
         assert sql"SELECT count(*) FROM members".scalar<i64>()? == 3
         let mira = new_browser()
@@ -88,9 +88,9 @@ test "stable ranks, single vote per actor, nested replies and foreign thread rej
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { thread_check()? }
 }
 
-priv fn thread_check() needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
-    provide { Application(.{}, app_routes(false)) } {
-        let _ = sql.migrate(migrations())?
+priv fn thread_check(postgres: bool = false) needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    provide { Application(.{ postgres }, app_routes(false)) } {
+        let _ = sql.migrate(migrations(postgres))?
         let b = new_browser()
         assert visit_page(b, "/").contains("href=\"/stories/7\"")
         assert visit_page(b, "/page/2").contains("href=\"/stories/42\"")
@@ -124,9 +124,9 @@ test "joining shared play keeps private boards, identities and reset controls se
     provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { shared_check()? }
 }
 
-priv fn shared_check() needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
-    provide { Application(.{ playground: true }, app_routes(false)) } {
-        let _ = sql.migrate(migrations())?
+priv fn shared_check(postgres: bool = false) needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    provide { Application(.{ playground: true, postgres }, app_routes(false)) } {
+        let _ = sql.migrate(migrations(postgres))?
         let a = new_browser()
         let b = new_browser()
         let c = new_browser()

@@ -34,16 +34,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
     }
     if RELEASE_BUILD && options.editor { return report(2, "local editing is disabled in releases")? }
     if options.editor && !local_editor_allowed() { return report(2, "this application disables the demo editor")? }
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live } {
         if options.action != .Serve { return dispatch_database(options)? }
         let profile = app_profile(options.editor) ?? return report(2, "invalid profile or missing credentials. Run vamp credentials check")?
         let path = options.database
-        if !vamp_hemocortex.remote(path) && !std.sys.Fs.exists(path)? {
+        if !path.starts_with("pg:") && !vamp_hemocortex.remote(path) && !std.sys.Fs.exists(path)? {
             return report(1, DATABASE_PENDING)?
         }
-        provide { std.sys.SystemProcess, std.sys.Signals.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
+        provide { std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.PoolTasks } {
             try {
-                if vamp_hemocortex.selected(path) {
+                if path.starts_with("pg:") {
+                    let pool = pg_config(path)?
+                    provide { sql.pg.Open(pool) } { start_app(options, profile)? }
+                } else if vamp_hemocortex.selected(path) {
                     provide { vamp_hemocortex.Open(path) } { start_app(options, profile)? }
                 } else {
                     provide { sql.sqlite.Open(path, .{}) } { start_app(options, profile)? }
@@ -61,7 +65,7 @@ priv fn start_app(options: BootOptions, profile: vamp_web.Profile) -> u8
     needs { sql.Db, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock,
             std.sys.Signals, std.sys.Random, std.tasks.Tasks }
     fails { sql.Error, std.sys.IoError, http.RouteConflict } {
-    if !schema_ready()? { return report(1, DATABASE_PENDING)? }
+    if !schema_ready(options.database.starts_with("pg:"))? { return report(1, DATABASE_PENDING)? }
     let assets = vamp_server.load_assets(".", !RELEASE_BUILD && std.sys.Env.var("VAMP_ASSET_SOURCE") == .Some("1"))
         ?? return report(1, "invalid static assets. Check public/assets or run vamp assets build")?
     let limits = options.limits
@@ -71,20 +75,19 @@ priv fn start_app(options: BootOptions, profile: vamp_web.Profile) -> u8
     let capacity = std.num.max<u64>(1, http.WorkerPool.max_workers() / 2)
     if limits.workers > capacity { return report(2, "scheduler supports at most $capacity workers")? }
     let table = app_routes(options.editor, limits.sse)
-    let playground = std.sys.Env.var("NIGHTWIRE_SHARED") == .Some("1")
     provide { vamp_server.StreamStats.Memory } {
         if limits.sse {
             let hub = http.SseHubConfig { max_pending_per_conn: 8, max_topics: table.streams.len(),
                                          max_topics_per_conn: 1 }
-            provide { http.SseHub.Memory(hub) } { listen_app(options, move assets, table, profile, playground)? }
+            provide { http.SseHub.Memory(hub) } { listen_app(options, move assets, table, profile)? }
         } else {
-            provide { http.SseHub.None } { listen_app(options, move assets, table, profile, playground)? }
+            provide { http.SseHub.None } { listen_app(options, move assets, table, profile)? }
         }
     }
 }
 
-priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, table: RouteTable, profile: vamp_web.Profile, playground: bool) -> u8
-    needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals,
+priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, table: RouteTable, profile: vamp_web.Profile) -> u8
+    needs { sql.Db, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Signals,
             std.sys.Stdio, std.tasks.Tasks, std.sys.Random, http.SseHub, vamp_server.StreamStats }
     fails { std.sys.IoError, http.RouteConflict } {
     let limits = options.limits
@@ -104,9 +107,10 @@ priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, t
             return report(1, "cannot initialize editor")?
         },
     }
+    config.playground = std.sys.Env.var("NIGHTWIRE_SHARED") == .Some("1")
+    config.postgres = options.database.starts_with("pg:")
     config.assets = assets
     config.environment = profile.environment
-    config.playground = playground
     config.workers = true
     provide { Application(config, table), http.Exchange.FromApp,
               vamp_server.Streams(table.streams, .{}), vamp_server.Guarded(profile), http.Ticker.None, http.PipeLane.None } {

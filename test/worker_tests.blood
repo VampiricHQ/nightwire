@@ -56,11 +56,11 @@ test "Hemocortex expires private visits and shared board generations independent
     }
 }
 
-priv fn expiry_check()
+priv fn expiry_check(postgres: bool = false)
     needs { sql.Db, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random, std.r#test.Asserts }
     fails { sql.Error } {
-    provide { Application(.{ playground: true }, app_routes(false)) } {
-        let _ = sql.migrate(migrations())?
+    provide { Application(.{ playground: true, postgres }, app_routes(false)) } {
+        let _ = sql.migrate(migrations(postgres))?
         std.sys.Clock.Test.advance(std.time.seconds(86_390))
         let b = new_browser()
         let _ = post_form(b, "/stories/7/vote", "")

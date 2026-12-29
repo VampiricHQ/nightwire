@@ -1,0 +1,22 @@
+namespace nightwire
+
+// Opt in with --database pg:PATH. The path names a local development config.
+// Loopback is fixed and credentials are read only by the application process.
+priv fn pg_config(path: str) -> sql.pg.PoolConfig needs { std.sys.Fs } fails { sql.Error } {
+    if !path.starts_with("pg:") || path.len() <= 3 || path.starts_with("pg://") { fail .Usage }
+    let source = std.sys.Fs.read_text(path[3..path.len()].clone()) ?? fail sql.Error.Connection
+    let local = vamp_web.local_postgres(source) ?? fail sql.Error.Usage
+    sql.pg.PoolConfig {
+        pg: .{ host: "127.0.0.1", port: local.port, user: local.user.clone(), password: local.password.clone(),
+               database: local.database.clone(), sslmode: .Disable, connect_timeout_ms: 3000 },
+        max_size: local.web, acquire_timeout_ms: local.checkout_ms, test_on_checkout: true,
+    }
+}
+
+priv fn pg_database_action(options: BootOptions) -> vamp_web.DatabaseReport
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots }
+    fails { sql.Error } {
+    let pool = pg_config(options.database)?
+    if options.action == .Create { fail .Usage }
+    provide { sql.pg.Open(pool) } { apply_database(options.action, migrations(true), true)? }
+}

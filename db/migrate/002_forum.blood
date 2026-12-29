@@ -1,31 +1,32 @@
 namespace nightwire
 
-priv fn forum_002() -> sql.Migration {
+priv fn forum_002(postgres: bool = false) -> sql.Migration {
+    let number = if postgres { "BIGINT" } else { "INTEGER" }
     sql.Migration {
         version: 2, name: "forum",
         up: "CREATE TABLE stories (
-                space INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
-                id INTEGER NOT NULL,
-                author INTEGER NOT NULL REFERENCES members(id),
+                space $number NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+                id $number NOT NULL,
+                author $number NOT NULL REFERENCES members(id),
                 title TEXT NOT NULL,
                 url TEXT NOT NULL,
                 PRIMARY KEY(space, id)
              );
              CREATE TABLE votes (
-                space INTEGER NOT NULL,
-                story INTEGER NOT NULL,
-                member INTEGER NOT NULL REFERENCES members(id),
+                space $number NOT NULL,
+                story $number NOT NULL,
+                member $number NOT NULL REFERENCES members(id),
                 PRIMARY KEY(space, story, member),
                 FOREIGN KEY(space, story) REFERENCES stories(space, id) ON DELETE CASCADE
              );
              CREATE TABLE comments (
-                space INTEGER NOT NULL,
-                story INTEGER NOT NULL,
-                id INTEGER NOT NULL,
-                parent INTEGER,
-                author INTEGER NOT NULL REFERENCES members(id),
+                space $number NOT NULL,
+                story $number NOT NULL,
+                id $number NOT NULL,
+                parent $number,
+                author $number NOT NULL REFERENCES members(id),
                 body TEXT NOT NULL,
-                depth INTEGER NOT NULL CHECK (depth BETWEEN 0 AND 4),
+                depth $number NOT NULL CHECK (depth BETWEEN 0 AND 4),
                 PRIMARY KEY(space, id),
                 UNIQUE(space, story, id),
                 FOREIGN KEY(space, story) REFERENCES stories(space, id) ON DELETE CASCADE,

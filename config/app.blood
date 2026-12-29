@@ -4,6 +4,7 @@ priv struct AppConfig {
     environment: vamp_web.Environment = .Test,
     workers: bool = false,
     playground: bool = false,
+    postgres: bool = false,
     assets: vamp_server.AssetBundle = vamp_server.AssetBundle.empty(),
     css: str = "",
     editor: Option<LocalEditor> = .None,

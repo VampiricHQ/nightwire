@@ -13,7 +13,7 @@ priv fn serve_queue(config: AppConfig, table: RouteTable,
 priv fn action_loop(config: AppConfig, table: RouteTable, path: str,
     queue: std.sync.Channel<vamp_server.ActionJob>, ready: std.sync.Channel<bool>)
     needs { sql.Db, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, http.SseHub, vamp_server.StreamStats } {
-    if vamp_hemocortex.selected(path) && !vamp_hemocortex.remote(path) {
+    if config.postgres || (vamp_hemocortex.selected(path) && !vamp_hemocortex.remote(path)) {
         serve_queue(config, table, queue, ready)
         return
     }
