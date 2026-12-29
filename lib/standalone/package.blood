@@ -5,10 +5,10 @@ Package {
     caps: [.Clock, .Fs, .Net, .Stdio, .Process, .Env]
     deps: [
         Dep { name: "sql", source: .Blood, caps: [.Clock] },
-        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/maplepreneur/vamp_hemocortex.git", rev: "8c93bdef18e76b78554291e8489727393303f9e9" }, caps: [.Clock, .Fs, .Net] },
+        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/maplepreneur/vamp_hemocortex.git", rev: "f175c3fa4f2c3822078fd2b5d78f9cb93a18f634" }, caps: [.Clock, .Fs, .Net] },
         Dep { name: "hc_server", source: .Git {
             url: "https://github.com/maplepreneur/hemocortex.git",
-            rev: "1e578830be1b2e982eafa3c03c0da2ed677e933b", path: "server"
+            rev: "e4fe600bb4f5ba5352139a03119ab190c109e952", path: "server"
         }, caps: [.Clock, .Fs, .Net, .Stdio, .Process, .Env] }
     ]
 }
