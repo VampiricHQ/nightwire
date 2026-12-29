@@ -1,6 +1,6 @@
 # Nightwire
 
-A tiny newspaper for the night shift. Submit a link, vote it onto the front page and follow a conversation through nested replies. This server-rendered [Vampiric Web](https://github.com/maplepreneur/vampiric-web) app uses Blood 0.0.24 and SQLite.
+A tiny newspaper for the night shift. Submit a link, vote it onto the front page and follow a conversation through nested replies. This server-rendered [Vampiric Web](https://github.com/maplepreneur/vampiric-web) app uses Blood 0.0.24. SQLite is the default. The same queries work with [Hemocortex](https://github.com/maplepreneur/hemocortex) embedded or over loopback.
 
 The example runs from this checkout. It includes the Vampiric 0.0.1 web and server packages, a package lock, two migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
 
@@ -24,6 +24,32 @@ tmp/nightwire db prepare --database tmp/development.sqlite3
 tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
 ```
 
+## Try Hemocortex
+
+Use the native app built above. Stop the SQLite app before reusing its port. For embedded mode, start with a fresh file. Both workers share one store.
+
+```sh
+tmp/nightwire db prepare --database tmp/board.hcx
+tmp/nightwire server --database tmp/board.hcx --port 3000 --workers 2
+```
+
+For standalone mode, run the pinned server in a separate terminal. Use a trusted machine. The database listens on loopback without authentication.
+
+```sh
+mkdir -p tmp
+blood build demo_db.main --release -o tmp/demo_db
+tmp/demo_db tmp/remote.hcx 4949
+```
+
+After the server prints `READY`, point the app at its port.
+
+```sh
+tmp/nightwire db prepare --database hc://127.0.0.1:4949
+tmp/nightwire server --database hc://127.0.0.1:4949 --port 3000 --workers 2
+```
+
+Stop the current owner before switching an existing Hemocortex journal between modes. Keep its `.head` file with it. The [standalone test](test/standalone_tests.blood) checks the ranking after a server restart. Jobs and task runners still use SQLite.
+
 ## Take a tour
 
 1. Start as Mira. Follow **Next story**. Story 7 precedes story 42 because their scores are tied and the smaller ID wins.
@@ -42,7 +68,7 @@ NIGHTWIRE_SHARED=1 tmp/nightwire server --database tmp/development.sqlite3 --por
 
 Join the shared board explicitly from two different browser profiles. Each receives a separate fictional identity. Cast a vote in one profile and reload the other. The shared edition changes at midnight UTC. Leaving it restores the private board. Expired records are collected when a new visitor starts a session.
 
-Shared mode is a local experiment. Use fictional content only. The app limits a board to 200 stories and a story to 100 comments with four reply levels. Public moderation, rate limits, automatic browser updates, Hemocortex integration and comparative benchmarks remain future work. Keep the app on loopback.
+Shared mode is a local experiment. Use fictional content only. The app limits a board to 200 stories and a story to 100 comments with four reply levels. Public moderation, rate limits, automatic browser updates and comparative benchmarks remain future work. Keep the app on loopback.
 
 ## Implementation
 

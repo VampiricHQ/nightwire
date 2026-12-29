@@ -14,12 +14,15 @@ priv struct Story {
 priv fn visible_story(viewer: Viewer, id: i64, offset: i64 = 0) -> Option<Story>
     needs { sql.Db } fails { sql.Error } {
     if offset < 0 || id < 0 { return .None }
+    // Count each vote and reply once even when the outer joins multiply rows.
     sql"SELECT s.id, s.title, s.url, m.name AS author,
-            (SELECT count(*) FROM votes WHERE space = s.space AND story = s.id) AS points,
-            (SELECT count(*) FROM comments WHERE space = s.space AND story = s.id) AS replies,
-            EXISTS(SELECT 1 FROM votes WHERE space = s.space AND story = s.id AND member = ${viewer.member}) AS voted
+            count(DISTINCT v.member) AS points, count(DISTINCT c.id) AS replies,
+            max(coalesce(v.member = ${viewer.member}, FALSE)) AS voted
         FROM stories s JOIN members m ON m.id = s.author
+        LEFT JOIN votes v ON v.space = s.space AND v.story = s.id
+        LEFT JOIN comments c ON c.space = s.space AND c.story = s.id
         WHERE s.space = ${viewer.space} AND ($id = 0 OR s.id = $id)
+        GROUP BY s.id, s.title, s.url, m.name
         ORDER BY points DESC, s.id ASC LIMIT 1 OFFSET $offset".query_opt<Story>()?
 }
 
@@ -46,7 +49,7 @@ priv fn link_host(url: str) -> Option<str> {
 priv fn publish_link(viewer: Viewer, title: str, url: str) -> i64 needs { sql.Db } fails { sql.Error } {
     if title.is_empty() || title.len() > 160 || link_host(url) is .None { fail .Usage }
     if story_count(viewer.space)? >= 200 { fail .Constraint }
-    let id = sql"SELECT max(id)+1 FROM stories WHERE space = ${viewer.space}".scalar<i64>()?
+    let id = sql"SELECT max(id) FROM stories WHERE space = ${viewer.space}".scalar<i64>()? + 1
     let _ = sql"INSERT INTO stories(space, id, author, title, url) VALUES
         (${viewer.space}, $id, ${viewer.member}, $title, $url)".exec()?
     id

@@ -1,8 +1,14 @@
 namespace nightwire
 
 test "a fresh browser gets a usable Nightwire front page" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
-        let _ = sql.migrate(migrations())?
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { front_page_check()? }
+}
+
+priv fn front_page_check() needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    provide { Application(.{}, app_routes(false)) } {
+        assert !schema_ready()?
+        assert sql.migrate(migrations())? == 2 && schema_ready()?
+        assert sql.migrate(migrations())? == 0
         let res = http.call(.Get, "/")
         vamp_web.assert_status("GET", "/", 200, res.status)
         assert res.headers.contains("Set-Cookie: nw=")
@@ -52,7 +58,11 @@ priv fn post_form(browser: Browser, path: str, fields: str, expected: u16 = 303)
 }
 
 test "a link persists with escaped title and author and is confined to its private board" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { publish_check()? }
+}
+
+priv fn publish_check() needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    provide { Application(.{}, app_routes(false)) } {
         let _ = sql.migrate(migrations())?
         for _ in 0..2 { for query in seed_app() { let _ = query.exec()? } }
         assert sql"SELECT count(*) FROM members".scalar<i64>()? == 3
@@ -75,7 +85,11 @@ test "a link persists with escaped title and author and is confined to its priva
 }
 
 test "stable ranks, single vote per actor, nested replies and foreign thread rejection" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { thread_check()? }
+}
+
+priv fn thread_check() needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    provide { Application(.{}, app_routes(false)) } {
         let _ = sql.migrate(migrations())?
         let b = new_browser()
         assert visit_page(b, "/").contains("href=\"/stories/7\"")
@@ -98,12 +112,20 @@ test "stable ranks, single vote per actor, nested replies and foreign thread rej
         assert !visit_page(b, "/stories/7").contains("Nested reply")
         assert (try sql"INSERT INTO comments(space, story, id, parent, author, body, depth)
             VALUES(1, 7, 3, 1, 22, 'Bad parent', 1)".exec()) is .Err(.ForeignKeyViolation)
+        b.proof = proof_from(post_form(b, "/viewer", "&actor=33"))
+        let front = visit_page(b, "/")
+        assert front.contains("Upvote · 1") && front.contains("2 comments")
+        let twice = post_form(b, "/stories/42/vote", "")
+        assert twice.contains("Upvoted · 2") && twice.contains("2 comments")
     }
 }
 
 test "joining shared play keeps private boards, identities and reset controls separate" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory,
-              Application(.{ playground: true }, app_routes(false)) } {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } { shared_check()? }
+}
+
+priv fn shared_check() needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
+    provide { Application(.{ playground: true }, app_routes(false)) } {
         let _ = sql.migrate(migrations())?
         let a = new_browser()
         let b = new_browser()
@@ -124,5 +146,48 @@ test "joining shared play keeps private boards, identities and reset controls se
         let _ = post_form(a, "/reset", "")
         assert visit_page(b, "/").contains("Upvoted · 2")
         assert !visit_page(a, "/").contains("Upvoted")
+    }
+}
+
+test "Hemocortex embedded serves the same four Nightwire request flows" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        provide { vamp_hemocortex.Open(dir.join("home.hcx")?) } { front_page_check()? }
+        provide { vamp_hemocortex.Open(dir.join("post.hcx")?) } { publish_check()? }
+        provide { vamp_hemocortex.Open(dir.join("thread.hcx")?) } { thread_check()? }
+        provide { vamp_hemocortex.Open(dir.join("shared.hcx")?) } { shared_check()? }
+    }
+}
+
+test "Hemocortex reopens the active session, ranked vote and nested thread" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("reopen.hcx")?
+        let sol = provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+            let _ = sql.migrate(migrations())?
+            let b = new_browser()
+            b.proof = proof_from(post_form(b, "/viewer", "&actor=22"))
+            let _ = post_form(b, "/stories/42/vote", "")
+            let _ = post_form(b, "/stories/42/comments", "&parent=0&body=First")
+            let _ = post_form(b, "/stories/42/comments", "&parent=1&body=Nested")
+            b
+        }
+        provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+            assert schema_ready()?
+            let home = visit_page(sol, "/")
+            assert home.contains("Reading as Sol") && home.contains("Upvoted · 1") && home.contains("2 comments")
+            assert visit_page(sol, "/page/2").contains("/stories/7")
+            let thread = post_form(sol, "/stories/42/vote", "")
+            assert thread.contains("Upvoted · 1") && thread.split("Nested").len() == 2
+            assert sql"SELECT parent FROM comments WHERE id = 2".scalar<i64>()? == 1
+            let _ = post_form(sol, "/reset", "")
+        }
+        provide { vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+            assert visit_page(sol, "/").contains("/stories/7")
+            assert sql"SELECT count(*) FROM votes".scalar<i64>()? == 0
+            assert sql"SELECT count(*) FROM comments".scalar<i64>()? == 0
+        }
     }
 }

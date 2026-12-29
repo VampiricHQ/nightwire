@@ -39,9 +39,23 @@ priv fn migration_status(expected: [sql.Migration], applied: [AppliedMigration])
     rows
 }
 
+/// Hemocortex reports NotFound when a relation does not exist.
+priv fn table_exists(table: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if sql.Db.dialect() == .Sqlite {
+        return sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $table".scalar<i64>()? == 1
+    }
+    try {
+        let _ = sql"SELECT COUNT(*) FROM ${sql.ident(table)} WHERE 1=0".scalar<i64>()?
+        true
+    } catch {
+        sql.Error.NotFound => false,
+        _ => ?,
+    }
+}
+
 /// Validate the full applied prefix, including registrations missing from this build.
 priv fn migration_history(expected: [sql.Migration]) -> Vec<vamp_web.MigrationInfo> needs { sql.Db } fails { sql.Error } {
-    if sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()? == 0 {
+    if !table_exists("schema_migrations")? {
         return migration_status(expected, [])?
     }
     let applied = sql"SELECT version, name, checksum FROM schema_migrations ORDER BY version".query_as<AppliedMigration>()?
@@ -103,7 +117,7 @@ priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
     for migration in migrations() {
         if !applied.contains(migration.version) { continue }
         for table in migration_tables(migration.up) {
-            if sql"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $table".scalar<i64>()? != 1 {
+            if !table_exists(table)? {
                 return false
             }
         }
@@ -111,38 +125,55 @@ priv fn schema_ready() -> bool needs { sql.Db } fails { sql.Error } {
     true
 }
 
+priv fn apply_database(action: Action, entries: [sql.Migration]) -> vamp_web.DatabaseReport
+    needs { sql.Db } fails { sql.Error } {
+    let rows = migration_history(entries)?
+    let applied = 0u64
+    if action == .Migrate || action == .Prepare { applied = sql.migrate(entries)? }
+    if action == .Seed {
+        for row in rows {
+            if row.state != "applied" { fail .Usage }
+        }
+        for query in seed_app() { let _ = query.exec()? }
+    }
+    vamp_web.DatabaseReport { applied, migrations: migration_history(entries)? }
+}
+
+priv fn hemocortex_action(action: Action, entries: [sql.Migration]) -> vamp_web.DatabaseReport
+    needs { sql.Db } fails { sql.Error } {
+    if action == .Status || action == .Create {
+        return vamp_web.DatabaseReport { migrations: migration_history(entries)? }
+    }
+    // Reserve the writer before checking the ledger, even across server sessions.
+    sql.tx_write(|mut tx: sql.Tx| -> vamp_web.DatabaseReport {
+        provide { sql.InTx(tx.id()) } { apply_database(action, entries)? }
+    })?
+}
+
 priv fn database_action(action: Action, path: str) -> vamp_web.DatabaseReport
-    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    let present = std.sys.Fs.exists(path) ?? fail sql.Error.Connection
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { sql.Error } {
     let entries = migrations()
     let pending = migration_status(entries, [])?
+    let present = vamp_hemocortex.remote(path) || (std.sys.Fs.exists(path) ?? fail sql.Error.Connection)
+    if !present && action == .Status { return vamp_web.DatabaseReport { exists: false, migrations: pending } }
+    if !present && action == .Seed { fail .Usage }
+    if vamp_hemocortex.selected(path) {
+        provide { vamp_hemocortex.Open(path) } { return hemocortex_action(action, entries)? }
+    }
     if action == .Status {
-        if !present { return vamp_web.DatabaseReport { exists: false, migrations: pending } }
         provide { sql.sqlite.Open(path, .{}) } {
             return vamp_web.DatabaseReport { migrations: migration_history(entries)? }
         }
     }
-    if !present && action == .Seed { fail .Usage }
     // sql.migrate assumes one migrator. Keep its read and write phases under the same lock.
     let lock = std.sys.Fs.try_lock_path(path) ?? fail sql.Error.Connection
     let .Some(guard) = lock else { fail .Busy }
     defer guard.release()
-    provide { sql.sqlite.Open(path, .{}) } {
-        let rows = migration_history(entries)?
-        let applied = 0u64
-        if action == .Migrate || action == .Prepare { applied = sql.migrate(entries)? }
-        if action == .Seed {
-            for row in rows {
-                if row.state != "applied" { fail .Usage }
-            }
-            for query in seed_app() { let _ = query.exec()? }
-        }
-        vamp_web.DatabaseReport { applied, migrations: migration_history(entries)? }
-    }
+    provide { sql.sqlite.Open(path, .{}) } { apply_database(action, entries)? }
 }
 
 priv fn dispatch_database(options: BootOptions) -> u8
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError } {
     let report = try {
         database_action(options.action, options.database)?
     } catch {

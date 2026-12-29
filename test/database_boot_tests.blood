@@ -1,0 +1,32 @@
+namespace nightwire
+
+test "the CLI accepts local HC files and loopback endpoints and rejects malformed targets" {
+    for path in ["tmp/test.sqlite3", "tmp/test.hcx", "hc://127.0.0.1:22122"] {
+        assert boot_options(["server", "--database", path.clone()])?.database == path
+    }
+    for path in ["hc:bad", ".hcx", "hc://127.0.0.1:0", "hc://127.0.0.1:1555/db", "hc://example.invalid:1555"] {
+        assert (try boot_options(["db", "status", "--database", path.clone()])) is .Err(_)
+    }
+}
+
+test "the db command handles a Hemocortex file from creation to seeding" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("boot.hcx")?
+        assert !database_action(.Status, path)?.exists
+        assert !std.sys.Fs.exists(path)?
+        assert (try database_action(.Seed, path)) is .Err(.Usage)
+        assert database_action(.Create, path)?.exists
+        assert database_action(.Status, path)?.migrations[0].state == "pending"
+        assert (try database_action(.Seed, path)) is .Err(.Usage)
+        assert database_action(.Migrate, path)?.applied == migrations().len()
+        assert database_action(.Prepare, path)?.applied == 0
+        assert database_action(.Status, path)?.migrations[0].state == "applied"
+        assert database_action(.Seed, path)?.error.is_empty()
+        assert database_action(.Seed, path)?.error.is_empty()
+        provide { vamp_hemocortex.Open(path) } {
+            assert schema_ready()?
+        }
+    }
+}

@@ -45,7 +45,21 @@ test "two worker connections race Sol's vote and the result survives a database 
 }
 
 test "a shared reset rejects stale forms and a private visitor expires independently" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Application(.{ playground: true }, app_routes(false)) } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory } { expiry_check()? }
+}
+
+test "Hemocortex expires private visits and shared board generations independently" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Test, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        provide { vamp_hemocortex.Open(dir.join("expiry.hcx")?) } { expiry_check()? }
+    }
+}
+
+priv fn expiry_check()
+    needs { sql.Db, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Random, std.r#test.Asserts }
+    fails { sql.Error } {
+    provide { Application(.{ playground: true }, app_routes(false)) } {
         let _ = sql.migrate(migrations())?
         std.sys.Clock.Test.advance(std.time.seconds(86_390))
         let b = new_browser()
@@ -66,5 +80,6 @@ test "a shared reset rejects stale forms and a private visitor expires independe
         assert !visit_page(fresh, "/").contains("Upvoted")
         assert sql"SELECT count(*) FROM votes".scalar<i64>()? == 0
         assert sql"SELECT count(*) FROM visits".scalar<i64>()? == 1
+        assert sql"SELECT count(*) FROM members".scalar<i64>()? == 3
     }
 }

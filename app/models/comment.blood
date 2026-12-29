@@ -28,8 +28,9 @@ priv fn leave_comment(viewer: Viewer, story: i64, parent: i64, body: str) -> i64
     }
     let count = sql"SELECT count(*) FROM comments WHERE space = $space AND story = $story".scalar<i64>()?
     if count >= 100 { fail .Constraint }
-    let id = sql"SELECT coalesce(max(id), 0) + 1 FROM comments WHERE space = $space".scalar<i64>()?
+    let id = sql"SELECT coalesce(max(id), 0) FROM comments WHERE space = $space".scalar<i64>()? + 1
+    let reply_to: Option<i64> = if parent == 0 { .None } else { .Some(parent) }
     let _ = sql"INSERT INTO comments(space, story, id, parent, author, body, depth)
-        VALUES ($space, $story, $id, nullif($parent, 0), ${viewer.member}, $body, $depth)".exec()?
+        VALUES ($space, $story, $id, $reply_to, ${viewer.member}, $body, $depth)".exec()?
     id
 }

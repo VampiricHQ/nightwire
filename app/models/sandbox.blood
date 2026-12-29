@@ -5,7 +5,7 @@ priv struct Visit {
     id: i64
     proof: str
     actor: i64
-    shared: bool
+    shared: i64
     expires: i64
 }
 
@@ -28,6 +28,9 @@ priv fn visit_for(token: str, now: i64) -> Option<Visit> needs { sql.Db } fails 
     sql"SELECT id, proof, actor, shared, expires FROM visits WHERE token = $token AND expires > $now".query_opt<Visit>()?
 }
 
+@derive(Copy, sql.Row)
+priv struct ExpiredGuest { id: i64 }
+
 priv fn create_visit(token: str, now: i64) -> Visit needs { sql.Db, std.sys.Random } fails { sql.Error } {
     let proof = nonce()?
     let expires = now + 86_400
@@ -35,11 +38,18 @@ priv fn create_visit(token: str, now: i64) -> Visit needs { sql.Db, std.sys.Rand
         provide { sql.InTx(tx.id()) } {
             let _ = sql"DELETE FROM spaces WHERE expires <= $now".exec()?
             let _ = sql"DELETE FROM visits WHERE expires <= $now".exec()?
-            let _ = sql"DELETE FROM members WHERE id >= 1000 AND NOT EXISTS
-                (SELECT 1 FROM visits WHERE id + 1000 = members.id)
-                AND NOT EXISTS (SELECT 1 FROM stories WHERE author = members.id)
-                AND NOT EXISTS (SELECT 1 FROM comments WHERE author = members.id)
-                AND NOT EXISTS (SELECT 1 FROM votes WHERE member = members.id)".exec()?
+            let guests = sql"SELECT m.id FROM members m
+                LEFT JOIN visits v ON v.id + 1000 = m.id
+                WHERE m.id >= 1000 AND v.id IS NULL".query_as<ExpiredGuest>()?
+            for guest in guests {
+                // A guest can outlive its visit until the next shared board rollover.
+                let id = guest.id
+                if sql"SELECT count(*) FROM stories WHERE author = $id".scalar<i64>()? == 0 &&
+                   sql"SELECT count(*) FROM comments WHERE author = $id".scalar<i64>()? == 0 &&
+                   sql"SELECT count(*) FROM votes WHERE member = $id".scalar<i64>()? == 0 {
+                    let _ = sql"DELETE FROM members WHERE id = $id".exec()?
+                }
+            }
             let visit = sql"INSERT INTO visits(token, proof, actor, expires) VALUES ($token, $proof, 11, $expires)
                 RETURNING id, proof, actor, shared, expires".returning_one<Visit>()?
             seed_board(visit.id, expires)?
@@ -49,7 +59,7 @@ priv fn create_visit(token: str, now: i64) -> Visit needs { sql.Db, std.sys.Rand
 }
 
 priv fn resolve_viewer(visit: Visit, now: i64, playground: bool) -> Viewer needs { sql.Db } fails { sql.Error } {
-    let shared = visit.shared && playground
+    let shared = visit.shared == 1 && playground
     // Negative days are shared generations. Positive visit IDs are always private.
     let space = if shared { -(now / 86_400 + 1) } else { visit.id }
     let member = if shared { visit.id + 1000 } else { visit.actor }
@@ -66,7 +76,8 @@ priv fn set_playground(visit: Visit, join: bool, now: i64) needs { sql.Db, std.s
         seed_board(-day, day * 86_400)?
     }
     let proof = nonce()?
-    let _ = sql"UPDATE visits SET shared = $join, proof = $proof WHERE id = ${visit.id}".exec()?
+    let shared = if join { 1i64 } else { 0i64 }
+    let _ = sql"UPDATE visits SET shared = $shared, proof = $proof WHERE id = ${visit.id}".exec()?
 }
 
 priv fn reset_space(visit: Visit) needs { sql.Db, std.sys.Random } fails { sql.Error } {

@@ -1,0 +1,82 @@
+namespace nightwire
+
+// Accept only the loopback endpoint announced by the child we started.
+priv fn server_endpoint(mut child: std.sys.IoChild) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.io(.TimedOut, "Hemocortex readiness") }
+        let n = child.read_stdout_within(mut data, deadline - now)?
+        if n == 0 || data.len() > 512 { fail std.sys.io(.Invalid, "Hemocortex readiness") }
+        if data.byte(data.len() - 1) == 10 { break }
+    }
+    let line = data.to_str() ?? fail std.sys.io(.Invalid, "Hemocortex greeting")
+    let fields = line.trim().split(" ")
+    if fields.len() != 4 || fields[0] != "READY" ||
+       fields[2] != vamp_hemocortex.version() || fields[3] != "${child.pid()}" {
+        fail std.sys.io(.Invalid, "Hemocortex process identity")
+    }
+    let endpoint = "hc://${fields[1]}"
+    let _ = vamp_hemocortex.target(endpoint) ?? fail std.sys.io(.Invalid, "Hemocortex endpoint")
+    endpoint
+}
+
+test "standalone Hemocortex serves Nightwire and preserves the ranked thread after restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let exe = dir.join("demo_db")?
+        let build = std.sys.command("blood")
+        build.args = ["build", "demo_db.main", "--frozen", "--slot", "nightwire-standalone", "-o", exe.clone()]
+        build.timeout_ns = 180_000_000_000
+        let result = std.sys.Process.run_status(build)?
+        std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        let path = dir.join("standalone.hcx")?
+        let cmd = std.sys.command(exe)
+        cmd.args = [path.clone(), "0"]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer child.abort()
+        let endpoint = server_endpoint(mut child)?
+        assert database_action(.Status, endpoint)?.migrations[0].state == "pending"
+        assert database_action(.Prepare, endpoint)?.applied == 2
+        assert database_action(.Prepare, endpoint)?.applied == 0
+        assert database_action(.Seed, endpoint)?.error.is_empty()
+        provide { vamp_hemocortex.Open(endpoint) } {
+            assert schema_ready()?
+            thread_check()?
+            publish_check()?
+            shared_check()?
+        }
+        let sol = provide { vamp_hemocortex.Open(endpoint), Application(.{}, app_routes(false)) } {
+            let b = new_browser()
+            b.proof = proof_from(post_form(b, "/viewer", "&actor=22"))
+            let _ = post_form(b, "/stories/42/vote", "")
+            let _ = post_form(b, "/stories/42/comments", "&parent=0&body=Moonrise")
+            let _ = post_form(b, "/stories/42/comments", "&parent=1&body=Midnight")
+            b
+        }
+        provide { vamp_hemocortex.Open(endpoint), Application(.{}, app_routes(false)) } {
+            let home = visit_page(sol, "/")
+            assert home.contains("Upvoted · 1") && home.contains("2 comments")
+        }
+        std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM)?
+        assert child.wait_within(3_000_000_000)? == .Some(.Code(0))
+
+        let restarted = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer restarted.abort()
+        let next = server_endpoint(mut restarted)?
+        provide { vamp_hemocortex.Open(next), Application(.{}, app_routes(false)) } {
+            assert schema_ready()?
+            let home = visit_page(sol, "/")
+            assert home.contains("Reading as Sol") && home.contains("Upvoted · 1")
+            assert visit_page(sol, "/page/2").contains("/stories/7")
+            let thread = post_form(sol, "/stories/42/vote", "")
+            assert thread.contains("Upvoted · 1") && thread.contains("2 comments")
+            assert thread.contains("Moonrise") && thread.split("Midnight").len() == 2
+        }
+        std.sys.Process.kill(restarted.pid().to_u64(), std.os.SIGTERM)?
+        assert restarted.wait_within(3_000_000_000)? == .Some(.Code(0))
+    }
+}
