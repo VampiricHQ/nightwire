@@ -60,6 +60,14 @@ Stop the current owner before switching an existing Hemocortex journal between m
 3. Write a comment. Switch to Ren, visit the story and reply. Entering a second browser profile starts a separate board.
 4. Switch back to Mira. Choose **Post a link** and submit *Midnight edition* with `https://example.org/news`. The story page names the author. Use **Reset private board** to restore the original stories.
 
+### Check private boards
+
+Open two browser profiles without enabling sharing. Switch to Sol in each,
+vote on story 7 and write different comments. Reload the same link in each
+profile. Each should have one vote and its own comment. The [sandbox test](test/sandbox_tests.blood)
+also publishes a different story 43 in each board, tries a form from the other
+visitor and checks the rows after reopening SQLite and embedded Hemocortex twice.
+
 ### Try a shared board on loopback
 
 After preparing the database, start the native executable directly. The Vampiric CLI filters environment variables when starting the server.

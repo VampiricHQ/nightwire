@@ -81,10 +81,10 @@ textarea { resize: vertical; }
 .windows { left: 27%; top: 46%; height: 9%; width: 1.7%; border-radius: 50% 50% 0 0; background: #ffb484; box-shadow: -8vw 30px #f9886d, 7vw 50px #f9886d; }
 @media (max-width: 770px) {
   .columns { grid-template-columns: 1fr; }
-  .mode { display: none; }
+  .mode { flex-basis: 100%; order: 1; }
   .deck { font-size: .63rem; padding-block: 1.6rem 1rem; flex-wrap: wrap; }
   .deck span:last-child { letter-spacing: .055em; }
-  .bar { min-height: 72px; gap: .5rem; }
+  .bar { min-height: 72px; gap: .5rem; flex-wrap: wrap; padding-block: .75rem; }
   .brand { gap: .4rem; }
   .seal { width: 26px; height: 26px; font-size: 1.05rem; }
   .bar .button { padding-inline: .7rem; }
