@@ -1,7 +1,8 @@
 Workspace {
-    members: [".", "shared", "clients/*", "tools/standalone", "vendor/vamp_web", "vendor/vamp_server"]
+    members: [".", "shared", "clients/*", "lib/standalone", "vendor/vamp_web", "vendor/vamp_server"]
     toolchain: "0.0.24"
     grants: [
+        Grant { via: ["vamp_hemocortex", "hemocortex"], caps: [.Clock, .Fs] },
         Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] },
         Grant { via: ["vamp_hemocortex", "hc_client"], caps: [.Clock, .Net] },
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] },
