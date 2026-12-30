@@ -28,20 +28,56 @@ priv fn project(collection: str, line: str) -> LogicalRow fails { vamp_mongodb.E
     LogicalRow { entity: "vote", actor: row.member, target: row.story, value: "up" }
 }
 
-// Scan all application documents, without filtering out unexpected spaces.
+// A space equality and numeric ranges must not hide foreign documents,
+// missing keys or non-integers. Probe once per collection in this snapshot.
+priv fn check_export_keys(name: str, order: [vamp_mongodb.Order])
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let bad = "{\"$$or\":[{\"value.space\":{\"$$ne\":$TRIAL}}"
+    for key in order {
+        let field = key.field
+        bad.push(",{\"$$expr\":{\"$$not\":[{\"$$in\":[{\"$$type\":\"$$value.$field\"},[\"int\",\"long\"]]}]}}")
+    }
+    bad.push("]}")
+    let invalid = vamp_mongodb.Session.find(name, decode<std.json.Value>(bad)?, order, 0, 1)?
+    if !invalid.is_empty() { fail .Document }
+}
+
+priv fn export_filter(name: str, previous: i64, member: i64) -> std.json.Value fails { vamp_mongodb.Error } {
+    if name == "members" { return decode<std.json.Value>("{}")? }
+    if previous == 0 { return decode<std.json.Value>("{\"value.space\":$TRIAL}")? }
+    if name == "votes" {
+        return decode<std.json.Value>("{\"value.space\":$TRIAL,\"$$or\":[{\"value.story\":{\"$$gt\":$previous}},{\"value.story\":$previous,\"value.member\":{\"$$gt\":$member}}]}")?
+    }
+    decode<std.json.Value>("{\"value.space\":$TRIAL,\"value.id\":{\"$$gt\":$previous}}")?
+}
+
+// Resume on the existing unique indexes. Members lack an indexed value.id.
 // Reconcile the materialized reply counters before dropping that redundancy.
 priv fn saved_rows() -> std.bytes.Bytes needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
     let out = std.bytes.Bytes.new()
-    let filter = decode<std.json.Value>("{}")?
     let replies = Vec.filled<i64>(50_041, 0)
     for name in ["members", "stories", "comments", "votes"] {
-        let order: Vec<vamp_mongodb.Order> = if name == "votes" { [.{field: "story"}, .{field: "member"}] }
-            else { [.{field: "id"}] }
+        let order: Vec<vamp_mongodb.Order> = if name == "members" { [.{field: "id"}] }
+            else if name == "votes" { [.{field: "space"}, .{field: "story"}, .{field: "member"}] }
+            else { [.{field: "space"}, .{field: "id"}] }
+        if name != "members" { check_export_keys(name, order)? }
         let skip = 0u64
+        let previous = 0i64
+        let member = 0i64
         loop {
+            let filter = export_filter(name, previous, member)?
             let rows = vamp_mongodb.Session.find(name, filter, order, skip, 100)?
             for line in rows {
                 let row = project(name, line)?
+                if name == "votes" {
+                    if row.target < 1 || row.actor < 1 || row.target < previous ||
+                        (row.target == previous && row.actor <= member) { fail .Document }
+                    previous = row.target
+                    member = row.actor
+                } else if name != "members" {
+                    if row.id <= previous { fail .Document }
+                    previous = row.id
+                }
                 if name == "stories" {
                     if row.id < 1 || row.id >= replies.len().to_i64() { fail .Document }
                     replies[row.id.to_u64()] += decode<StoryDoc>(line)?.replies
@@ -52,7 +88,7 @@ priv fn saved_rows() -> std.bytes.Bytes needs { vamp_mongodb.Session } fails { v
                 emit_row(mut out, row)
             }
             if rows.len() < 100 { break }
-            skip += 100
+            if name == "members" { skip += 100 }
         }
     }
     for delta in replies { if delta != 0 { fail .Document } }

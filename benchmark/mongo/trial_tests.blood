@@ -11,3 +11,101 @@ test "reopened MongoDB documents retain vote identity, nested parent and isolati
     reply.space += 1
     assert (try project("comments", std.json.encode(reply))) is .Err(.Document)
 }
+
+// Exercise the export loop without a server. Only the indexed page
+// requests below are supported, so another offset scan fails this test.
+priv fn fixture_page(name: str, query: str, order: [vamp_mongodb.Order], skip: u64, limit: u64, fault: str)
+    -> Vec<str> fails { vamp_mongodb.Error } {
+    if skip != 0 { fail .Configuration }
+    if name == "members" && query == "{}" && limit == 100 {
+        return [std.json.encode(ActorDoc { id: 1, name: "Mira", age: 31, created_s: 1 })]
+    }
+    let votes = name == "votes"
+    let fields: Vec<str> = if votes { ["space", "story", "member"] } else { ["space", "id"] }
+    if order.len() != fields.len() { fail .Configuration }
+    for i in 0..fields.len() {
+        if order[i].field != fields[i] || order[i].descending { fail .Configuration }
+    }
+    if limit == 1 {
+        if !query.contains("\"value.space\":{\"$$ne\":$TRIAL}") { fail .Configuration }
+        for field in fields {
+            if !query.contains("\"$$type\":\"$$value.$field\"") { fail .Configuration }
+        }
+        if fault == name { return [r#"{"space":13}"#] }
+        return []
+    }
+    if limit != 100 { fail .Configuration }
+    let first = query == "{\"value.space\":$TRIAL}"
+    let rows = Vec.new<str>()
+    if votes {
+        // A story can span pages, followed by a smaller member on the next story.
+        if !first && query != r#"{"value.space":1000000000,"$or":[{"value.story":{"$gt":1}},{"value.story":1,"value.member":{"$gt":100}}]}"# {
+            fail .Configuration
+        }
+        let start = if first { 1i64 } else { 101i64 }
+        let stop = if first { 101i64 } else { 103i64 }
+        for i in start..stop {
+            let member = if i == 102 { 1 } else if i == 101 && fault == "repeat-vote" { 100 } else { i }
+            rows.push(std.json.encode(nightwire_mongo.Vote { key: "v-$i", space: TRIAL, second: 0,
+                story: if i == 102 { 2 } else { 1 }, member }))
+        }
+        return move rows
+    }
+    if !first && query != r#"{"value.space":1000000000,"value.id":{"$gt":200}}"# { fail .Configuration }
+    let start = if first { 1i64 } else { 101i64 }
+    let stop = if first { 101i64 } else { 102i64 }
+    for i in start..stop {
+        let id = if fault == "repeat" && !first { 200i64 } else { i * 2 }
+        if name == "stories" {
+            rows.push(std.json.encode(StoryDoc { id, author: 1, title: "Story", url: "/",
+                replies: if fault == "drift" && i == 101 { 2 } else { 1 }, created_s: 1 }))
+        } else if name == "comments" {
+            rows.push(std.json.encode(RootDoc { id, story: id, author: 1, body: "Comment", created_s: 1 }))
+        } else { fail .Configuration }
+    }
+    move rows
+}
+
+priv layer ExportPages(fault: str): vamp_mongodb.Session {
+    fn find(name: str, filter: std.json.Value, order: [vamp_mongodb.Order], skip: u64, limit: u64)
+        -> Vec<str> fails { vamp_mongodb.Error } {
+        fixture_page(name, std.json.encode(filter), order, skip, limit, fault)?
+    }
+    fn info() -> vamp_mongodb.Settings fails { vamp_mongodb.Error } { fail .Configuration }
+    fn get(_name: str, _key: str) -> Option<str> fails { vamp_mongodb.Error } { fail .Configuration }
+    fn insert(_name: str, _key: str, _value: std.json.Value) fails { vamp_mongodb.Error } { fail .Configuration }
+    fn put(_name: str, _key: str, _value: std.json.Value) fails { vamp_mongodb.Error } { fail .Configuration }
+    fn delete(_name: str, _key: str) fails { vamp_mongodb.Error } { fail .Configuration }
+    fn index(_name: str, _index: str, _order: [vamp_mongodb.Order], _unique: bool)
+        fails { vamp_mongodb.Error } { fail .Configuration }
+    fn update_one(_name: str, _key: str, _guard: std.json.Value, _change: std.json.Value)
+        fails { vamp_mongodb.Error } { fail .Configuration }
+    fn commit() fails { vamp_mongodb.Error } { fail .Configuration }
+    fn rollback() fails { vamp_mongodb.Error } { fail .Configuration }
+}
+
+test "MongoDB export resumes after sparse IDs and within one story's votes" {
+    let output = provide { ExportPages("") } { saved_rows()? }
+    let lines = output.to_str()?.lines()
+    assert lines.len() == 305
+    for i in 1..102 {
+        let story = decode<LogicalRow>(lines[i])?
+        let comment = decode<LogicalRow>(lines[101 + i])?
+        assert story.entity == "story" && story.id == i.to_i64() * 2
+        assert comment.entity == "comment" && comment.id == story.id && comment.target == story.id
+    }
+    let before = decode<LogicalRow>(lines[302])?
+    let after = decode<LogicalRow>(lines[303])?
+    let next = decode<LogicalRow>(lines[304])?
+    assert before.target == 1 && before.actor == 100
+    assert after.target == 1 && after.actor == 101
+    assert next.target == 2 && next.actor == 1
+}
+
+test "MongoDB export refuses unexpected spaces, repeated page keys and reply count drift" {
+    for fault in ["stories", "comments", "votes", "repeat", "repeat-vote", "drift"] {
+        provide { ExportPages(fault) } {
+            assert (try saved_rows()) is .Err(.Document)
+        }
+    }
+}

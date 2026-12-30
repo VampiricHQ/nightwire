@@ -96,6 +96,10 @@ NIGHTWIRE_BENCH_INPUTS="$trial" NIGHTWIRE_BENCH_SCORED="$trial/nightwire-scored.
 
 The larger test expects 260,000 rows before the first timed request. It checks both sides of a page boundary and the last root. The quick test also moves the comment counter behind the saved rows and removes a reply to verify that both discrepancies stop the export.
 
+The MongoDB exporter reads pages of up to 100 documents in one snapshot. Each story and comment page resumes after the previous ID in the trial space. Vote pages resume after the last `(story, member)` pair, even when one story spans pages. Before scanning each of these collections, the exporter checks for documents outside the trial space and missing or noninteger keys. Members retain offset paging because they lack an index on `value.id`.
+
+The MongoDB `--benchmark --test` command above uses an offline session to check the page queries, ordering, wrong-space rejection and reply counts. To check the full snapshot on a replica, import the scored CSV and run `bench-export` before sending any requests. Expect 260,000 rows.
+
 ## Storage and transaction rules
 
 - SQL stores stories and comments by `(space,id)`, votes by `(space,story,member)` and replies under a composite foreign key to the parent in the same story. The extra `trial_rank(space,points,id)` and existing `reply_order(space,story,parent,id)` indexes support the read paths. `trial_writer` reserves a comment ID in the transaction that inserts it. A replay leaves both the vote and score unchanged.
