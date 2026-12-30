@@ -1,0 +1,59 @@
+namespace nightwire
+
+// Exercise the release profile on actual app and database listeners. The
+// optimization level of a Blood build does not select a Vampiric profile.
+@timeout(ms: 480_000)
+test "D06 release rejects the editor, loses readiness on storage outage and drains" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let app = dir.join("nightwire")?
+        let server = dir.join("demo_db")?
+        for entry in ["demo_db.main", "nightwire.main"] {
+            let file = if entry == "nightwire.main" { app.clone() } else { server.clone() }
+            let build = std.sys.command("blood")
+            build.args = ["build", entry.clone(), "--frozen", "--slot", "nightwire-d06", "-o", file]
+            build.timeout_ns = 200_000_000_000
+            let result = std.sys.Process.run_status(build)?
+            std.r#test.assert_eq("build $entry", result.status, .Code(0))
+        }
+        let database = std.sys.command(server)
+        database.args = [dir.join("release.hcx")?, "0"]
+        let db = std.sys.spawn_io(database, std.sys.SpawnOptions.piped())?
+        defer db.abort()
+        let target = server_endpoint(mut db)?
+        assert database_action(.Prepare, target)?.applied == migrations().len()
+
+        let rejected = std.sys.command(app)
+        rejected.env = .Some(["VAMP_PROFILE=release"])
+        rejected.args = ["server", "--database", target.clone(), "--port", "0", "--editor"]
+        rejected.timeout_ns = 5_000_000_000
+        let denied = std.sys.Process.run_status(rejected)?
+        assert denied.status == .Code(2) && denied.stdout.is_empty()
+
+        let cmd = std.sys.command(app)
+        cmd.env = .Some(["VAMP_PROFILE=release"])
+        cmd.args = ["server", "--database", target, "--port", "0", "--workers", "2"]
+        let web = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        defer web.abort()
+        let event = app_ready(mut web)?
+        assert event.workers == .Some(2) && event.max_in_flight == .Some(4) && event.drain_ms == .Some(5000)
+        let client = MysqlBrowser { port: event.port }
+        let _ = mysql_request(mut client, "/ready")?
+        let _ = mysql_request(mut client, "/up")?
+        let _ = mysql_request(mut client, "/editor/stories/new", "", 404)?
+        assert client.cookie.is_empty()
+        let home = mysql_request(mut client, "/")?
+        assert home.contains("Private sandbox") && !home.contains("Join shared board")
+
+        std.sys.Process.kill(db.pid().to_u64(), std.os.SIGTERM)?
+        assert db.wait_within(5_000_000_000)? == .Some(.Code(0))
+        for _ in 0..2 {
+            let _ = mysql_request(mut client, "/ready", "", 503)?
+            let _ = mysql_request(mut client, "/up")?
+        }
+        std.sys.Process.kill(web.pid().to_u64(), std.os.SIGTERM)?
+        assert web.wait_within(7_000_000_000)? == .Some(.Code(0))
+    }
+}

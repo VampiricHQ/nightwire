@@ -46,7 +46,8 @@ priv fn mysql_request(mut b: MysqlBrowser, path: str, fields: str = "", expected
             assert value == "${split.after.len()}"
         }
     }
-    assert path == "/ready" || !b.cookie.is_empty() || path == "/moderator"
+    assert path == "/ready" || path == "/up" || path == "/editor/stories/new" ||
+           !b.cookie.is_empty() || path == "/moderator"
     if expected == 303 { return location }
     split.after.clone()
 }
@@ -68,6 +69,23 @@ priv fn mysql_submit(mut b: MysqlBrowser, form: Submission, destination: str = "
     mysql_request(mut b, destination)?
 }
 
+priv fn app_ready(mut child: std.sys.IoChild) -> vamp_web.ServerReady
+    needs { std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let output = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + 10_000_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { fail std.sys.io(.TimedOut, "startup") }
+        let n = child.read_stdout_within(mut output, end - now)?
+        if n == 0 || output.len() > 4096 { fail std.sys.io(.Invalid, "app startup") }
+        if output.byte(output.len() - 1) == 10 { break }
+    }
+    let line = output.to_str() ?? fail std.sys.io(.Invalid, "startup encoding")
+    let event = std.json.decode<vamp_web.ServerReady>(line) ?? fail std.sys.io(.Invalid, "startup JSON")
+    assert event.event == "ready" && event.port > 0
+    event
+}
+
 priv fn mysql_server(mut b: MysqlBrowser, executable: str, target: str, restarted: bool)
     needs { std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
     let cmd = std.sys.command(executable)
@@ -76,18 +94,8 @@ priv fn mysql_server(mut b: MysqlBrowser, executable: str, target: str, restarte
     cmd.args = ["server", "--database", target.clone(), "--workers", "1", "--port", "0"]
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     defer child.abort()
-    let output = std.bytes.Bytes.new()
-    let end = std.sys.Clock.now() + 10_000_000_000
-    loop {
-        let now = std.sys.Clock.now()
-        if now >= end { fail std.sys.io(.TimedOut, "startup") }
-        let n = child.read_stdout_within(mut output, end - now)?
-        if n == 0 || output.len() > 4096 { fail std.sys.io(.Invalid, "MySQL startup") }
-        if output.byte(output.len() - 1) == 10 { break }
-    }
-    let line = output.to_str() ?? fail std.sys.io(.Invalid, "startup encoding")
-    let event = std.json.decode<vamp_web.ServerReady>(line) ?? fail std.sys.io(.Invalid, "startup JSON")
-    assert event.event == "ready" && event.port > 0 && event.workers == .Some(1)
+    let event = app_ready(mut child)?
+    assert event.workers == .Some(1)
     b.port = event.port
     let _ = mysql_request(mut b, "/ready")?
     mysql_journey(mut b, restarted)?
