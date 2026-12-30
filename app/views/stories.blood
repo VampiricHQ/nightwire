@@ -79,7 +79,7 @@ priv fn page(v: Viewer, title: str, content: html.Html) -> http.Response {
           <div class="deck"><a href="/">The night edition</a><span>✦</span><span>Links from the after hours</span></div>
           <div class="columns"><section>$content</section>$side</div>
         </main>
-        <footer class="wrap"><span>A Vampiric Web demo</span><a href="https://github.com/maplepreneur/nightwire">Source code ↗</a></footer>
+        <footer class="wrap"><span>A Vampiric Web demo</span><a href="https://github.com/VampiricHQ/nightwire">Source code ↗</a></footer>
       </body>
     </html>
     """

@@ -4,7 +4,7 @@ Package {
     entry: "nightwire.main"
     caps: [.Clock, .Fs, .Stdio, .Net, .Process, .Random, .Scheduler, .Env]
     deps: [
-        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/maplepreneur/vamp_hemocortex.git", rev: "80f44d0c6e953e8eaf6f032cc5328f6141d9adb7" }, caps: [.Clock, .Fs, .Net] },
+        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/VampiricHQ/vamp_hemocortex.git", rev: "50d2324d6a7a6f2a67cbb8e33745d55f8d74bd83" }, caps: [.Clock, .Fs, .Net] },
         Dep { name: "vamp_public", caps: [] },
         Dep { name: "vamp_web", caps: [] },
         Dep { name: "vamp_server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },

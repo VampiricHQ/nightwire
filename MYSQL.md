@@ -3,7 +3,7 @@
 The optional [comparison executable](clients/mysql/main.blood) uses the same
 Blood routes, views, application logic and request workers as the default
 server. Its [package](clients/mysql/package.blood) adds
-[vamp_mysql v0.0.1](https://github.com/maplepreneur/vamp_mysql/tree/v0.0.1).
+[vamp_mysql v0.0.1](https://github.com/VampiricHQ/vamp_mysql/tree/v0.0.1).
 Building or running this executable requires MariaDB Connector/C 3.x and
 its development library on little-endian LP64 Linux. The ordinary
 `nightwire.main` build keeps SQLite as the default and rejects `mysql:` targets.

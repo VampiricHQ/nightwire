@@ -11,7 +11,7 @@ Lock {
     }
     LockedDep {
       name: "hc_client"
-      url: "https://github.com/maplepreneur/hemocortex.git"
+      url: "https://github.com/VampiricHQ/hemocortex.git"
       version: "0.0.1"
       commit: "860d7cdb43cec4db24e9a4a384fb1182da647bab"
       hash: "blake3:4028ed0d22456fbe714cfd60d333da929b97e3ba5d0803faeaa2c23dd310ed95"
@@ -21,7 +21,7 @@ Lock {
     }
     LockedDep {
       name: "hc_server"
-      url: "https://github.com/maplepreneur/hemocortex.git"
+      url: "https://github.com/VampiricHQ/hemocortex.git"
       version: "0.0.1"
       commit: "860d7cdb43cec4db24e9a4a384fb1182da647bab"
       hash: "blake3:40eda5476a243122ebc3fd10fb5ef114273b6c35d6a54584424d7b723576238c"
@@ -31,7 +31,7 @@ Lock {
     }
     LockedDep {
       name: "hemocortex"
-      url: "https://github.com/maplepreneur/hemocortex.git"
+      url: "https://github.com/VampiricHQ/hemocortex.git"
       version: "0.0.1"
       commit: "860d7cdb43cec4db24e9a4a384fb1182da647bab"
       hash: "blake3:a36be5d2ad109bb6503cced7aeff8a298cb5e2f5fe43a5e1554a93b6af2dbb2e"
@@ -149,16 +149,16 @@ Lock {
     }
     LockedDep {
       name: "vamp_hemocortex"
-      url: "https://github.com/maplepreneur/vamp_hemocortex.git"
+      url: "https://github.com/VampiricHQ/vamp_hemocortex.git"
       version: "0.0.1"
-      commit: "80f44d0c6e953e8eaf6f032cc5328f6141d9adb7"
-      hash: "blake3:e449bb65bc5698a077f9ae6671ec0efbc4ff528566b6e8032d6ec45e5248af39"
+      commit: "50d2324d6a7a6f2a67cbb8e33745d55f8d74bd83"
+      hash: "blake3:69790e6f2bde16e38b5333f476e1e1e941b4929be7c66a9b5c3ada4779484291"
       deps: ["hc_client", "hemocortex", "sql"]
       caps: [.Clock, .Fs, .Net]
     }
     LockedDep {
       name: "vamp_mysql"
-      url: "https://github.com/maplepreneur/vamp_mysql.git"
+      url: "https://github.com/VampiricHQ/vamp_mysql.git"
       version: "0.0.1"
       ref: "refs/tags/v0.0.1"
       commit: "21ba1cbdbaff4da50e154e3066e49b9f5c3e82cf"
