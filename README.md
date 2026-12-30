@@ -33,6 +33,8 @@ tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
 
 ## Try Hemocortex
 
+See the [Hemocortex 0.0.1 guide](docs/hemocortex-0.0.1.md) for pinned revisions and restart checks.
+
 Use the native app built above. Stop the SQLite app before reusing its port. For embedded mode, start with a fresh file. Both workers share one store.
 
 ```sh
