@@ -30,3 +30,12 @@ test "the db command handles a Hemocortex file from creation to seeding" {
         }
     }
 }
+
+test "the Vampiric CLI can discover the primary writer before database preparation" {
+    provide { std.sys.Stdio.Capture } {
+        assert dispatch_metadata(["metadata", "databases"])? == 0
+        let groups = std.json.decode<Vec<vamp_web.DatabaseGroup>>(std.sys.Stdio.Capture.stdout_text()?)?
+        let primary = vamp_web.select_database(groups, "primary")?.group()
+        assert primary.registry == "db/migrations.blood" && primary.writer.connections == 1
+    }
+}

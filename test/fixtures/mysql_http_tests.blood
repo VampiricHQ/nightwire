@@ -5,14 +5,16 @@ namespace nightwire
 // the server-issued cookie and the original form's token on each write.
 priv struct MysqlBrowser { cookie: str = "", port: u16 = 0 }
 
-priv fn mysql_request(mut b: MysqlBrowser, path: str, fields: str = "", expected: u16 = 200) -> str
+priv fn mysql_request(mut b: MysqlBrowser, path: str, fields: str = "", expected: u16 = 200, key: str = "") -> str
     needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
     let host = "127.0.0.1:${b.port}"
     let method = if fields.is_empty() { "GET" } else { "POST" }
     let message = "$method $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n"
     if !b.cookie.is_empty() { message.push("Cookie: ${b.cookie}\r\n") }
     if !fields.is_empty() {
-        message.push("Origin: http://$host\r\nContent-Type: application/x-www-form-urlencoded\r\n")
+        if key.is_empty() { message.push("Origin: http://$host\r\n") }
+        else { message.push("Authorization: Bearer $key\r\n") }
+        message.push("Content-Type: application/x-www-form-urlencoded\r\n")
         message.push("Content-Length: ${fields.len()}\r\n")
     }
     message.push("\r\n$fields")
@@ -44,9 +46,20 @@ priv fn mysql_request(mut b: MysqlBrowser, path: str, fields: str = "", expected
             assert value == "${split.after.len()}"
         }
     }
-    assert path == "/ready" || !b.cookie.is_empty()
+    assert path == "/ready" || !b.cookie.is_empty() || path == "/moderator"
     if expected == 303 { return location }
     split.after.clone()
+}
+
+priv fn mysql_hide(port: u16, key: str, text: str)
+    needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    let staff = MysqlBrowser { port }
+    let queue = mysql_request(mut staff, "/moderator", "action=queue", 200, key)?
+    let rows = std.json.decode<Vec<CaseFile>>(queue) ?? fail std.sys.io(.Invalid, "queue")
+    assert rows.len() == 1 && rows[0].sample.contains(text)
+    let fields = "action=hide&ticket=${rows[0].ticket}"
+    let _ = mysql_request(mut staff, "/moderator", fields, 403)?
+    let _ = mysql_request(mut staff, "/moderator", fields, 204, key)?
 }
 
 priv fn mysql_submit(mut b: MysqlBrowser, form: Submission, destination: str = "/") -> str
@@ -56,9 +69,10 @@ priv fn mysql_submit(mut b: MysqlBrowser, form: Submission, destination: str = "
 }
 
 priv fn mysql_server(mut b: MysqlBrowser, executable: str, target: str, restarted: bool)
-    needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
     let cmd = std.sys.command(executable)
-    cmd.env = .Some(["NIGHTWIRE_SHARED=1"])
+    let key = std.enc.hex_str(std.sys.Random.bytes(32) ?? fail std.sys.io(.Invalid, "operator key"))
+    cmd.env = .Some(["NIGHTWIRE_SHARED=1", "NIGHTWIRE_MODERATOR=$key"])
     cmd.args = ["server", "--database", target.clone(), "--workers", "1", "--port", "0"]
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     defer child.abort()
@@ -77,7 +91,7 @@ priv fn mysql_server(mut b: MysqlBrowser, executable: str, target: str, restarte
     b.port = event.port
     let _ = mysql_request(mut b, "/ready")?
     mysql_journey(mut b, restarted)?
-    if restarted { mysql_shared(mut b)? }
+    if restarted { mysql_shared(mut b, key)? }
     std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? fail std.sys.io(.Invalid, "shutdown")
     assert child.wait_within(5_000_000_000)? == .Some(.Code(0))
 }

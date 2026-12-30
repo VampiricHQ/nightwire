@@ -112,7 +112,8 @@ priv fn listen_app(options: BootOptions, move assets: vamp_server.AssetBundle, t
             return report(1, "cannot initialize editor")?
         },
     }
-    config.playground = std.sys.Env.var("NIGHTWIRE_SHARED") == .Some("1")
+    config.moderator_digest = operator_digest(std.sys.Env.var("NIGHTWIRE_MODERATOR") ?? "")
+    config.playground = std.sys.Env.var("NIGHTWIRE_SHARED") == .Some("1") && !config.moderator_digest.is_empty()
     config.postgres = options.database.starts_with("pg:")
     config.assets = assets
     config.environment = profile.environment

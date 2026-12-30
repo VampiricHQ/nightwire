@@ -1,0 +1,30 @@
+namespace nightwire
+
+priv fn audience(v: Viewer) -> html.Html {
+    if !v.shared { return html"<small>Only readers in your private board can see this.</small>" }
+    html"<small>Shared with everyone on this board. Reports go to the operator.</small>"
+}
+
+priv fn feedback_controls(v: Viewer, story: i64, item: i64, author: i64) -> html.Html {
+    if !v.shared || author <= 1000 || author == v.member { return html.Html.empty() }
+    html"""
+        <form method="post" action="/stories/$story/feedback" class="actions">
+          ${hidden(v)}<input type="hidden" name="item" value="$item">
+          <button class="outline" name="choice" value="report">Report</button>
+          <button class="outline" name="choice" value="block">Block reader</button>
+        </form>
+        """
+}
+
+priv fn closed_board(v: Viewer) -> http.Response {
+    let doc = html"""
+        <main>
+          <p>Shared playground · ${v.name}</p>
+          <h1>Sharing is off</h1>
+          <form method="post" action="/playground">
+            ${hidden(v)}<button name="mode" value="leave">Return to private board</button>
+          </form>
+        </main>
+        """
+    http.Response.html(200, move doc)
+}

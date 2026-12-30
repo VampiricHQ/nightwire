@@ -33,6 +33,18 @@ test "standalone Hemocortex serves Nightwire and preserves the ranked thread aft
         build.timeout_ns = 180_000_000_000
         let result = std.sys.Process.run_status(build)?
         std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        let moderation = std.sys.command(exe)
+        moderation.args = [dir.join("moderation.hcx")?, "0"]
+        let test_server = std.sys.spawn_io(moderation, std.sys.SpawnOptions.piped())?
+        defer test_server.abort()
+        let db = server_endpoint(mut test_server)?
+        provide { vamp_hemocortex.Open(db),
+                  Application(.{ playground: true, moderator_digest: operator_digest(key) }, app_routes(false)) } {
+            playground_journey(key)?
+        }
+        std.sys.Process.kill(test_server.pid().to_u64(), std.os.SIGTERM)?
+        assert test_server.wait_within(3_000_000_000)? == .Some(.Code(0))
         let path = dir.join("standalone.hcx")?
         let cmd = std.sys.command(exe)
         cmd.args = [path.clone(), "0"]
@@ -40,7 +52,7 @@ test "standalone Hemocortex serves Nightwire and preserves the ranked thread aft
         defer child.abort()
         let endpoint = server_endpoint(mut child)?
         assert database_action(.Status, endpoint)?.migrations[0].state == "pending"
-        assert database_action(.Prepare, endpoint)?.applied == 2
+        assert database_action(.Prepare, endpoint)?.applied == migrations().len()
         assert database_action(.Prepare, endpoint)?.applied == 0
         assert database_action(.Seed, endpoint)?.error.is_empty()
         provide { vamp_hemocortex.Open(endpoint) } {

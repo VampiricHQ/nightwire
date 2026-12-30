@@ -14,6 +14,11 @@ priv fn seed_board(space: i64, expires: i64) needs { sql.Db } fails { sql.Error 
         sql"INSERT INTO spaces(id, expires) VALUES ($space, $expires) ON CONFLICT(id) DO NOTHING".exec()?
     }
     if created == 1 {
+        if space < 0 {
+            let _ = sql"DELETE FROM play_reports WHERE room < 0 AND room <> $space".exec()?
+            let _ = sql"DELETE FROM play_rates WHERE room < 0 AND room <> $space".exec()?
+            let _ = sql"DELETE FROM play_blocks WHERE room < 0 AND room <> $space".exec()?
+        }
         let _ = sql"INSERT INTO stories(space, id, author, title, url) VALUES
             ($space, 7, 33, 'A field guide to the bats above our rooftops', 'https://www.nps.gov/subjects/bats/index.htm'),
             ($space, 42, 11, 'The Moon, mapped in a year of changing light', 'https://science.nasa.gov/moon/')".exec()?

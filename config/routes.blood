@@ -94,7 +94,7 @@ priv fn registered_resources() -> Vec<ResourceRoutes> {
     resources.push(ResourceRoutes {
         resource: .{ name: "stories", model: "app/models/story.blood", reader: "stories",
             controller: "app/controllers/stories.blood", view: "app/views/stories.blood",
-            migrations: ["db/migrate/001_members.blood", "db/migrate/002_forum.blood"],
+            migrations: ["db/migrate/001_members.blood", "db/migrate/002_forum.blood", "db/migrate/003_playground.blood"],
             request_test: "test/stories_tests.blood" },
         endpoints: [
             .{ method: .Get, pattern: "/", name: "front", handler: "stories.index" },
@@ -104,6 +104,8 @@ priv fn registered_resources() -> Vec<ResourceRoutes> {
             .{ method: .Post, pattern: "/stories", name: "publish", handler: "stories.create" },
             .{ method: .Post, pattern: "/stories/{id}/vote", name: "vote", handler: "stories.vote" },
             .{ method: .Post, pattern: "/stories/{id}/comments", name: "comment", handler: "stories.comment" },
+            .{ method: .Post, pattern: "/moderator", name: "moderator", handler: "moderate" },
+            .{ method: .Post, pattern: "/stories/{id}/feedback", name: "feedback", handler: "stories.feedback" },
             .{ method: .Post, pattern: "/viewer", name: "viewer", handler: "stories.viewer" },
             .{ method: .Post, pattern: "/playground", name: "playground", handler: "stories.playground" },
             .{ method: .Post, pattern: "/reset", name: "reset", handler: "stories.reset" },
@@ -119,8 +121,9 @@ priv service Handlers {
 
 priv layer Handlers.Local: Handlers needs { sql.Db, std.sys.Clock, std.sys.Random, vamp_web.AssetUrls, vamp_web.Events } {
     fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response {
+        if action == "moderator" { return moderate(req, config.moderator_digest, config.postgres) }
         // vamp:begin handlers
-        if resource == "stories" { return stories_response(req, action, config.playground) }
+        if resource == "stories" { return stories_response(req, action, config.playground, config.postgres)  }
         // vamp:end handlers
         http.Response.status(404)
     }

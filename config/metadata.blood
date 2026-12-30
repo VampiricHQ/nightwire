@@ -35,12 +35,17 @@ priv fn app_metadata(command: Option<str>) -> vamp_web.Metadata fails { http.Rou
 }
 
 pub fn dispatch_metadata(args: [str]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if args == ["metadata", "databases"] {
+        let groups: Vec<vamp_web.DatabaseGroup> = [vamp_web.database_group("primary", 1)]
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(groups)}\n")?
+        return 0
+    }
     let target: Option<str> = if args.len() == 1 {
         .None
     } else if args.len() == 3 && args[1] == "--route" {
         .Some(args[2].clone())
     } else {
-        return report(2, "usage: nightwire metadata [--route 'METHOD /path']")?
+        return report(2, "usage: nightwire metadata [databases | --route 'METHOD /path']")?
     }
     let info = app_metadata(target) ?? return report(1, "Invalid route declarations.")?
     std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(info)}\n")?

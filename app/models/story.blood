@@ -6,6 +6,7 @@ priv struct Story {
     title: str
     url: str
     author: str
+    author_id: i64
     points: i64
     replies: i64
     voted: bool
@@ -15,16 +16,37 @@ priv fn visible_story(viewer: Viewer, id: i64, offset: i64 = 0) -> Option<Story>
     needs { sql.Db } fails { sql.Error } {
     if offset < 0 || id < 0 { return .None }
     // Count each vote and reply once even when the outer joins multiply rows.
-    sql"SELECT s.id, s.title, s.url, m.name AS author,
+    let controls = story_controls(viewer)
+    let result = sql"SELECT s.id, s.title, s.url, m.name AS author, s.author AS author_id,
             count(DISTINCT v.member) AS points, count(DISTINCT c.id) AS replies,
             mine.member IS NOT NULL AS voted
         FROM stories s JOIN members m ON m.id = s.author
         LEFT JOIN votes mine ON mine.space = s.space AND mine.story = s.id AND mine.member = ${viewer.member}
         LEFT JOIN votes v ON v.space = s.space AND v.story = s.id
         LEFT JOIN comments c ON c.space = s.space AND c.story = s.id
-        WHERE s.space = ${viewer.space} AND ($id = 0 OR s.id = $id)
-        GROUP BY s.id, s.title, s.url, m.name, (mine.member IS NOT NULL)
+        $controls AND ($id = 0 OR s.id = $id)
+        GROUP BY s.id, s.title, s.url, m.name, s.author, (mine.member IS NOT NULL)
         ORDER BY points DESC, s.id ASC LIMIT 1 OFFSET $offset".query_opt<Story>()?
+    if viewer.shared && result is .Some(story) {
+        let row = story.clone()
+        row.replies = visible_comments(viewer, story.id)?.len().to_i64()
+        return .Some(row)
+    }
+    result
+}
+
+priv fn story_controls(viewer: Viewer) -> sql.Query {
+    if !viewer.shared { return sql"WHERE s.space=${viewer.space}" }
+    let actor = viewer.member
+    sql"LEFT JOIN play_reports h ON h.room=s.space AND h.kind=1 AND h.item=s.id AND h.verdict=1
+        LEFT JOIN play_blocks b ON b.room=s.space AND ((b.low=$actor AND b.high=s.author)
+            OR (b.high=$actor AND b.low=s.author))
+        WHERE s.space=${viewer.space} AND h.item IS NULL AND b.low IS NULL"
+}
+
+priv fn visible_story_count(viewer: Viewer) -> i64 needs { sql.Db } fails { sql.Error } {
+    let controls = story_controls(viewer)
+    sql"SELECT COUNT(*) FROM stories s $controls".scalar<i64>()?
 }
 
 priv fn story_count(space: i64) -> i64 needs { sql.Db } fails { sql.Error } {

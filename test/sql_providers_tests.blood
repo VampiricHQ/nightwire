@@ -25,7 +25,7 @@ priv fn mysql_journey(mut b: MysqlBrowser, restarted: bool)
     assert result.contains("2 comments") && result.contains("Sol’s moon") && result.count("Midnight") == 1
 }
 
-priv fn mysql_shared(mut b: MysqlBrowser)
+priv fn mysql_shared(mut b: MysqlBrowser, key: str)
     needs { std.sys.Net, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError } {
     let home = mysql_request(mut b, "/")?
     let joined = mysql_submit(mut b, rendered(home, "/playground", "mode", "join"))?
@@ -37,6 +37,15 @@ priv fn mysql_shared(mut b: MysqlBrowser)
     assert b.cookie != other.cookie && second.contains("Upvote · 1")
     let private = mysql_submit(mut b, rendered(joined, "/playground", "mode", "leave"))?
     assert private.contains("Upvoted · 1") && private.contains("Reading as Sol")
+    let story = mysql_request(mut other, "/stories/7")?
+    let reply = rendered(story, "/stories/7/comments", "", "", .{ parent: "0", comment: "Second bat" })
+    let _ = mysql_submit(mut other, reply, "/stories/7")?
+    let again = mysql_submit(mut b, rendered(private, "/playground", "mode", "join"))?
+    assert again.contains("Shared playground")
+    let thread = mysql_request(mut b, "/stories/7")?
+    let _ = mysql_submit(mut b, rendered(thread, "/stories/7/feedback", "choice", "report", .{ item: "1" }))?
+    mysql_hide(b.port, key, "Second bat")?
+    assert !mysql_request(mut other, "/stories/7")?.contains("Second bat")
 }
 
 test "A05 MySQL is explicit and its table ledger rejects different checksums offline" {
@@ -44,7 +53,7 @@ test "A05 MySQL is explicit and its table ledger rejects different checksums off
     assert (try boot_options(target)) is .Err(_)
     assert boot_options(target, true)?.action == .Prepare
     let steps = mysql_steps()
-    assert steps.len() == 6 && steps[0].name == "members"
+    assert steps.len() == 10 && steps[0].name == "members"
     for i in 0..steps.len() {
         assert steps[i].version == (i + 1).to_i64()
         assert !steps[i].up.contains(";") && steps[i].up.contains("ENGINE=InnoDB")

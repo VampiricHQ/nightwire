@@ -7,7 +7,7 @@ test "a fresh browser gets a usable Nightwire front page" {
 priv fn front_page_check(postgres: bool = false) needs { sql.Db, std.sys.Clock, std.sys.Random, std.r#test.Asserts } fails { sql.Error } {
     provide { Application(.{ postgres }, app_routes(false)) } {
         assert !schema_ready(postgres)?
-        assert sql.migrate(migrations(postgres))? == 2 && schema_ready(postgres)?
+        assert sql.migrate(migrations(postgres))? == migrations().len() && schema_ready(postgres)?
         assert sql.migrate(migrations(postgres))? == 0
         let res = http.call(.Get, "/")
         vamp_web.assert_status("GET", "/", 200, res.status)

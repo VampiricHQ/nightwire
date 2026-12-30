@@ -1,0 +1,85 @@
+namespace nightwire
+
+// Separate non-browser operator endpoint. Session tokens, origins, cookies and
+// claimed roles never authorize a review. The app stores only the digest.
+priv fn operator_digest(raw: str) -> str {
+    if raw.len() != 64 || !std.enc.is_lower_hex(raw) { return "" }
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(raw)))
+}
+
+priv fn moderate(req: http.Request, digest: str, postgres: bool) -> http.Response needs { sql.Db } {
+    let reply = try {
+        moderate_request(req, digest, postgres)?
+    } catch {
+        sql.Error.Usage => http.Response.status(422),
+        sql.Error.Busy | sql.Error.Connection | sql.Error.Timeout => http.Response.status(503),
+        sql.Error.Constraint | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation => http.Response.status(409),
+        sql.Error.NotFound | sql.Error.Decode | sql.Error.Syntax { .. } | sql.Error.Transaction |
+        sql.Error.MigrationMismatch { .. } | sql.Error.Internal => http.Response.status(500),
+    }
+    reply.with_header("Cache-Control", "private, no-store").with_header("X-Frame-Options", "DENY")
+}
+
+priv fn moderate_request(req: http.Request, digest: str, postgres: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+    if digest.is_empty() { return http.Response.status(404) }
+    if req.header("Origin") is .Some || req.header("Cookie") is .Some { return http.Response.status(403) }
+    let auth = req.header("Authorization") ?? return http.Response.status(403)
+    let secret = auth.strip_prefix("Bearer ") ?? return http.Response.status(403)
+    if operator_digest(secret) != digest { return http.Response.status(403) }
+    let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail sql.Error.Usage
+    let pairs = http.parse_query_pairs(text) ?? fail sql.Error.Usage
+    let fields = if pairs.len() == 1 {
+        vamp_web.checked_fields(pairs, ["action"]) ?? fail sql.Error.Usage
+    } else {
+        vamp_web.checked_fields(pairs, ["action","ticket"]) ?? fail sql.Error.Usage
+    }
+    let action = fields[0]
+    if action == "queue" && fields.len() == 1 {
+        let rows = sql"SELECT ticket,room,kind,item,author,reporter,sample FROM play_reports
+            WHERE verdict=0 ORDER BY room,kind,item LIMIT 256".query_as<CaseFile>()?
+        return http.Response.text(200, std.json.encode(rows)).with_header("Content-Type", "application/json")
+    }
+    sql.tx_write(|mut tx: sql.Tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            play_writer(postgres)?
+            if (action == "pause" || action == "resume") && fields.len() == 1 {
+                let _ = sql"DELETE FROM play_pause WHERE id=1".exec()?
+                if action == "pause" { let _ = sql"INSERT INTO play_pause(id) VALUES (1)".exec()? }
+                return http.Response.empty(204)
+            }
+            if fields.len() != 2 || (action != "hide" && action != "dismiss") { fail sql.Error.Usage }
+            let ticket = fields[1]
+            if ticket.len() != 48 || !std.enc.is_lower_hex(ticket) { fail sql.Error.Usage }
+            let verdict = if action == "hide" { 1i64 } else { 2i64 }
+            let count = sql"UPDATE play_reports SET verdict=$verdict WHERE ticket=$ticket AND verdict=0".exec()?
+            http.Response.empty(if count == 1 { 204 } else { 409 })
+        }
+    })?
+}
+
+priv fn feedback(v: Viewer, story: Story, item: i64, choice: str)
+    -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    if !v.shared { fail .NotFound }
+    let author = story.author_id
+    let sample = "${story.title} · ${story.url}"
+    let kind = 1i64
+    let id = story.id
+    if item != 0 {
+        let found = false
+        for row in visible_comments(v, story.id)? {
+            if row.id == item {
+                found = true
+                kind = 2
+                id = item
+                author = row.author_id
+                sample = row.body.clone()
+            }
+        }
+        if !found { fail .NotFound }
+    }
+    if author <= 1000 || author == v.member { fail .NotFound }
+    if choice == "report" { return file_report(v.space, kind, id, author, v.member, sample)? }
+    if choice != "block" { fail .Usage }
+    block_pair(v.space, v.member, author)?
+    go("/")
+}

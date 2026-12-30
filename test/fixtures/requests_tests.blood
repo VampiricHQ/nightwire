@@ -47,7 +47,7 @@ priv fn append_field(mut body: str, key: str, value: str) {
 }
 
 priv struct StoryInputs {
-    title: str = "", url: str = "", parent: str = "", comment: str = "",
+    title: str = "", url: str = "", parent: str = "", comment: str = "", item: str = "",
 }
 
 // Recognize this app's double-quoted markup. Ignore buttons on other forms
@@ -71,6 +71,7 @@ priv fn rendered(html: str, path: str, button: str = "", value: str = "", fill: 
         if !clicked { continue }
         let fields = ""
         let parent = ""
+        let item = ""
         let headline = false
         let link = false
         let inputs = tag.after.split_once("<input ") ?? continue
@@ -82,6 +83,7 @@ priv fn rendered(html: str, path: str, button: str = "", value: str = "", fill: 
                 let contents = attr(open, "value")
                 assert !name.is_empty() && !contents.is_empty()
                 if name == "parent" { parent = contents.clone() }
+                if name == "item" { item = contents.clone() }
                 append_field(mut fields, name, contents)
             } else if name == "title" {
                 headline = true
@@ -91,7 +93,7 @@ priv fn rendered(html: str, path: str, button: str = "", value: str = "", fill: 
                 append_field(mut fields, name, fill.url)
             }
         }
-        if parent != fill.parent { continue }
+        if parent != fill.parent || item != fill.item { continue }
         assert headline == !fill.title.is_empty() && link == !fill.url.is_empty()
         if !fill.comment.is_empty() {
             assert tag.after.contains("<textarea name=\"body\"")

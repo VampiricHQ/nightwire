@@ -14,7 +14,7 @@ Create the database separately. Run a single migrator before starting workers. T
 
 ## Exercise the provider
 
-On a disposable loopback instance, create a role named `nightprobe`. Create six fresh databases owned by it, using a common prefix followed by `front`, `publish`, `thread`, `shared`, `expiry` and `race`. Supply the prefix, port and test role password via `NIGHTWIRE_PG_PREFIX`, `NIGHTWIRE_PG_PORT` and `NIGHTWIRE_PG_PASSWORD` outside the checkout.
+On a disposable loopback instance, create a role named `nightprobe`. Create seven fresh databases owned by it, using a common prefix followed by `playground`, `front`, `publish`, `thread`, `shared`, `expiry` and `race`. Supply the prefix, port and test role password via `NIGHTWIRE_PG_PREFIX`, `NIGHTWIRE_PG_PORT` and `NIGHTWIRE_PG_PASSWORD` outside the checkout.
 
 ```sh
 NIGHTWIRE_TEST_PG=1 BLOOD_NO_VERDICT_CACHE=1 blood test --engine native test/postgres_tests.blood

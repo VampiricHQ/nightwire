@@ -75,6 +75,35 @@ priv fn mysql_steps() -> Vec<sql.Migration> {
   CONSTRAINT `comment_depth` CHECK ((`depth` between 0 and 4)),
   CONSTRAINT `parent_order` CHECK (((`parent` is null) or (`parent` < `id`)))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 7, name: "play_pause", up: "CREATE TABLE `play_pause` (
+  `id` bigint NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 8, name: "play_rates", up: "CREATE TABLE `play_rates` (
+  `room` bigint NOT NULL,
+  `actor` bigint NOT NULL,
+  `began` bigint NOT NULL,
+  `used` bigint NOT NULL,
+  PRIMARY KEY (`room`,`actor`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 9, name: "play_blocks", up: "CREATE TABLE `play_blocks` (
+  `room` bigint NOT NULL,
+  `low` bigint NOT NULL,
+  `high` bigint NOT NULL,
+  PRIMARY KEY (`room`,`low`,`high`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 10, name: "play_reports", up: "CREATE TABLE `play_reports` (
+  `ticket` char(48) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `room` bigint NOT NULL,
+  `kind` bigint NOT NULL,
+  `item` bigint NOT NULL,
+  `author` bigint NOT NULL,
+  `reporter` bigint NOT NULL,
+  `sample` varchar(1400) COLLATE utf8mb4_0900_as_cs NOT NULL,
+  `verdict` bigint NOT NULL,
+  PRIMARY KEY (`ticket`),
+  UNIQUE KEY `reported` (`room`,`kind`,`item`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
     ]
 }
 

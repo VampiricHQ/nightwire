@@ -1,0 +1,77 @@
+namespace nightwire
+
+@derive(sql.Row, std.Json)
+priv struct CaseFile {
+    ticket: str, room: i64, kind: i64, item: i64, author: i64, reporter: i64, sample: str,
+}
+
+@derive(Copy, sql.Row)
+priv struct PlayRate { began: i64, used: i64 }
+
+priv fn sharing_open(enabled: bool) -> bool needs { sql.Db } fails { sql.Error } {
+    enabled && sql"SELECT COUNT(*) FROM play_pause".scalar<i64>()? == 0
+}
+
+// All changes use the same application writer lock as visitor requests.
+priv fn play_writer(postgres: bool) needs { sql.Db } fails { sql.Error } {
+    mysql_writer()?
+    if postgres {
+        let _ = sql"LOCK TABLE play_pause IN SHARE ROW EXCLUSIVE MODE".exec()?
+    }
+}
+
+priv fn play_available(room: i64, actor: i64, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let rate = sql"SELECT began,used FROM play_rates WHERE room=$room AND actor=$actor".query_opt<PlayRate>()?
+    if rate is .Some(row) { return row.began + 60 <= now || row.used < 6 }
+    true
+}
+
+priv fn play_charge(room: i64, actor: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    let began = sql"SELECT began FROM play_rates WHERE room=$room AND actor=$actor".scalar_opt<i64>()?
+    if began is .Some(start) {
+        if start + 60 <= now {
+            let _ = sql"UPDATE play_rates SET began=$now,used=1 WHERE room=$room AND actor=$actor".exec()?
+        } else {
+            let _ = sql"UPDATE play_rates SET used=used+1 WHERE room=$room AND actor=$actor".exec()?
+        }
+    } else {
+        let _ = sql"INSERT INTO play_rates(room,actor,began,used) VALUES ($room,$actor,$now,1)".exec()?
+    }
+}
+
+// Only trusted model readers may supply the author, content and audience.
+// One bounded case per shared object. Verdict 0 pending, 1 hidden, 2 dismissed.
+priv fn file_report(room: i64, kind: i64, item: i64, author: i64, reporter: i64, sample: str)
+    -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    if room > 0 || author == reporter || sample.len() > 1400 { return http.Response.status(404) }
+    if sql"SELECT COUNT(*) FROM play_reports WHERE room=$room AND kind=$kind AND item=$item".scalar<i64>()? > 0 {
+        return http.Response.status(409)
+    }
+    if sql"SELECT COUNT(*) FROM play_reports WHERE room=$room".scalar<i64>()? >= 256 ||
+       sql"SELECT COUNT(*) FROM play_reports WHERE room=$room AND reporter=$reporter AND verdict=0".scalar<i64>()? >= 12 {
+        return play_limit()
+    }
+    let bytes = std.sys.Random.bytes(24) ?? fail sql.Error.Internal
+    let ticket = std.enc.hex_str(bytes)
+    let _ = sql"INSERT INTO play_reports(ticket,room,kind,item,author,reporter,sample,verdict)
+        VALUES ($ticket,$room,$kind,$item,$author,$reporter,$sample,0)".exec()?
+    http.Response.empty(303).with_header("Location", "/")
+}
+
+priv fn play_limit() -> http.Response {
+    http.Response.text(429, "The shared limit was reached. Try again later.").with_header("Retry-After", "60")
+}
+
+priv fn blocked_pair(room: i64, who: i64, other: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let low = if who < other { who } else { other }
+    let high = if who < other { other } else { who }
+    sql"SELECT COUNT(*) FROM play_blocks WHERE room=$room AND low=$low AND high=$high".scalar<i64>()? > 0
+}
+
+priv fn block_pair(room: i64, who: i64, other: i64) needs { sql.Db } fails { sql.Error } {
+    if room > 0 || who <= 1000 || other <= 1000 || who == other { fail .NotFound }
+    if blocked_pair(room, who, other)? { return }
+    let low = if who < other { who } else { other }
+    let high = if who < other { other } else { who }
+    let _ = sql"INSERT INTO play_blocks(room,low,high) VALUES ($room,$low,$high)".exec()?
+}

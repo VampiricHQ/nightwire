@@ -17,7 +17,7 @@ priv fn resume() needs { sql.Db } fails { sql.Error } {
     check((try nightwire.prepare_mysql()) is .Err(.MigrationMismatch { version: 2 }))?
     check(sql"SELECT COUNT(*) FROM mysql_history".scalar<i64>()? == 1)?
     sql.Db.exec_script("ALTER TABLE spaces DROP COLUMN unexpected")?
-    check(nightwire.prepare_mysql()? == 5)?
+    check(nightwire.prepare_mysql()? == 9)?
     check(nightwire.prepare_mysql()? == 0)?
     check(sql"SELECT COUNT(*) FROM members".scalar<i64>()? == 3)?
     check((try sql"INSERT INTO members(id,name) VALUES (11,'Duplicate')".exec()) is .Err(.UniqueViolation))?

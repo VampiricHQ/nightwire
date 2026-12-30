@@ -1,0 +1,121 @@
+namespace nightwire
+
+priv fn review(key: str, fields: str, expected: u16, extra: str = "") -> str
+    needs { http.App, std.r#test.Asserts } {
+    let headers = "Content-Type: application/x-www-form-urlencoded\r\nAuthorization: Bearer $key$extra"
+    let response = http.call(.Post, "/moderator", headers, fields)
+    vamp_web.assert_status("POST", "/moderator", expected, response.status)
+    assert (response.header("Cache-Control") ?? "").contains("no-store")
+    std.bytes.to_str(response.body.as_bytes()) ?? ""
+}
+
+test "D02 moderator operations cannot be invoked by a demo visitor" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        let _ = sql.migrate(migrations())?
+        let _ = review("visitor", "action=pause&role=moderator", 404)
+    }
+}
+
+priv fn resolve_case(key: str, visitor: VisitorJar, text: str, decision: str)
+    needs { http.App, sql.Db, std.r#test.Asserts, std.sys.Random } fails { sql.Error } {
+    let queue = review(key, "action=queue", 200)
+    assert queue.contains(text) && !queue.contains(key)
+    let ticket = sql"SELECT ticket FROM play_reports WHERE verdict=0".scalar<str>()?
+    assert queue.contains(ticket)
+    let fields = "action=$decision&ticket=$ticket"
+    let other = std.enc.hex_str(std.sys.Random.bytes(32) ?? fail sql.Error.Internal)
+    let _ = review(other, fields, 403)
+    let _ = review(key, fields, 403, "\r\nCookie: ${visitor.cookie}")
+    let _ = review(key, fields, 403, "\r\nOrigin: http://localhost")
+    let unauthorized = http.call(.Post, "/moderator", "Content-Type: application/x-www-form-urlencoded", "$fields&role=moderator")
+    assert unauthorized.status == 403
+    assert sql"SELECT COUNT(*) FROM play_reports WHERE verdict=0".scalar<i64>()? == 1
+    let _ = review(key, fields, 204)
+    let _ = review(key, fields, 409)
+    assert review(key, "action=queue", 200) == "[]"
+}
+
+priv fn playground_journey(key: str, postgres: bool = false)
+    needs { http.App, sql.Db, std.r#test.Asserts, std.sys.Random } fails { sql.Error } {
+    // Simulate an upgrade of a live database with the original published checksums.
+    let plan = migrations(postgres)
+    assert sql.migrate([plan[0].clone(), plan[1].clone()])? == 2
+    for query in seed_app() { let _ = query.exec()? }
+    assert sql.migrate(plan)? == 1
+    assert sql.migrate(plan)? == 0
+    verify_cast()?
+    let private_visitor = new_jar()
+    let a = new_jar()
+    let b = new_jar()
+    let _ = follow(a, rendered(read_page(a, "/"), "/playground", "mode", "join"))
+    let _ = follow(b, rendered(read_page(b, "/"), "/playground", "mode", "join"))
+    let reply = "/stories/7/comments"
+    let controls = "/stories/7/feedback"
+    let post = rendered(read_page(a, "/stories/7"), reply, "", "", .{ parent: "0", comment: "First bat" })
+    let _ = follow(a, post)
+    let own = rendered(read_page(b, "/stories/7"), reply, "", "", .{ parent: "0", comment: "Second bat" })
+    let _ = follow(b, own)
+    for jar in [a.clone(), b.clone()] {
+        let thread = read_page(jar, "/stories/7")
+        assert thread.contains("First bat") && thread.contains("Second bat")
+        assert thread.contains("2 comments")
+    }
+    let private_story = read_page(private_visitor, "/stories/7")
+    assert !private_story.contains("First bat") && !private_story.contains("Second bat")
+    let thread = read_page(b, "/stories/7")
+    let report = rendered(thread, controls, "choice", "report", .{ item: "1" })
+    let stale = rendered(thread, reply, "", "", .{ parent: "1", comment: "A reply" })
+    let _ = follow(private_visitor, report, 403)
+    let _ = follow(b, report)
+    let _ = follow(b, report, 409)
+    resolve_case(key, private_visitor, "First bat", "hide")?
+    let _ = follow(b, stale, 404)
+    let cleaned = read_page(a, "/stories/7")
+    assert cleaned.contains("1 comment") && !cleaned.contains("First bat")
+    let publish = rendered(read_page(a, "/submit"), "/stories", "", "", .{ title: "Late edition", url: "https://example.org/late" })
+    let _ = follow(a, publish)
+    let visible = read_page(b, "/stories/43")
+    let _ = follow(b, rendered(visible, "/stories/43/feedback", "choice", "report", .{ item: "0" }))
+    resolve_case(key, private_visitor, "Late edition", "hide")?
+    let _ = read_page(a, "/stories/43", 404)
+    let _ = read_page(b, "/stories/43", 404)
+    let _ = read_page(b, "/page/3", 404)
+    let _ = follow(a, rendered(cleaned, controls, "choice", "block", .{ item: "2" }))
+    assert !read_page(a, "/stories/7").contains("Second bat")
+    for _ in 0..4 { let _ = follow(a, post) }
+    let _ = follow(a, post, 429)
+    assert !read_page(b, "/stories/7").contains("First bat")
+    assert sql"SELECT COUNT(*) FROM comments WHERE space < 0".scalar<i64>()? == 6
+    assert sql"SELECT used FROM play_rates WHERE actor=1002".scalar<i64>()? == 6
+    let _ = review(key, "action=pause", 204)
+    let _ = follow(b, own, 403)
+    let closed = read_page(a, "/")
+    assert closed.contains("Sharing is off")
+    let _ = follow(a, rendered(closed, "/playground", "mode", "leave"))
+    let home = private_page(private_visitor, "/", "Mira")
+    assert follow(private_visitor, rendered(home, "/stories/7/vote")).contains("Upvoted · 1")
+    let _ = review(key, "action=resume", 204)
+    assert read_page(b, "/stories/7").contains("Second bat")
+    assert read_page(a, "/").contains("Private sandbox")
+    let _ = review(key, "action=pause", 204)
+}
+
+test "D02 sharing safeguards work after an incremental migration on SQLite and Hemocortex" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live } {
+        std.sys.Clock.TestControl.advance(std.time.Duration { ns: EPOCH * 1_000_000_000 })
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        let config = AppConfig { playground: true, moderator_digest: operator_digest(key) }
+        let path = dir.join("moderation.hcx")?
+        provide { sql.sqlite.Memory, Application(config, app_routes(false)) } {
+            playground_journey(key)?
+        }
+        provide { vamp_hemocortex.Open(path), Application(config, app_routes(false)) } {
+            playground_journey(key)?
+        }
+        provide { vamp_hemocortex.Open(path) } {
+            assert !sharing_open(true)?
+        }
+    }
+}

@@ -27,7 +27,7 @@ priv fn view_page(req: http.Request, action: str, viewer: Viewer) -> http.Respon
     }
     let current = if action == "page" { request_id(req)? } else { 1i64 }
     let story = visible_story(viewer, 0, current - 1)? ?? fail sql.Error.NotFound
-    page(viewer, "Top stories", front_page(viewer, story, current, story_count(viewer.space)?))
+    page(viewer, "Top stories", front_page(viewer, story, current, visible_story_count(viewer)?))
 }
 
 priv fn form_fields(req: http.Request, names: [str]) -> Vec<str> fails { sql.Error } {
@@ -38,11 +38,13 @@ priv fn form_fields(req: http.Request, names: [str]) -> Vec<str> fails { sql.Err
 
 priv fn respond_to_form(req: http.Request, action: str, visit: Visit, now: i64, playground: bool)
     -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
-    let v = resolve_viewer(visit, now, playground)?
+    if !playground && visit.shared == 1 && action != "playground" { return http.Response.status(403) }
+    let v = resolve_viewer(visit, now, playground || visit.shared == 1)?
     let fields = match action {
         "publish" => form_fields(req, ["proof", "title", "url"])?,
         "viewer" => form_fields(req, ["proof", "actor"])?,
         "comment" => form_fields(req, ["proof", "parent", "body"])?,
+        "feedback" => form_fields(req, ["proof", "item", "choice"])?,
         "playground" => form_fields(req, ["proof", "mode"])?,
         _ => form_fields(req, ["proof"])?,
     }
@@ -55,7 +57,12 @@ priv fn respond_to_form(req: http.Request, action: str, visit: Visit, now: i64, 
         return go("/")
     }
     if action == "playground" {
-        if !playground || (fields[1] != "join" && fields[1] != "leave") { fail .Usage }
+        if fields[1] == "join" {
+            if !playground || v.shared { fail .Usage }
+            let member = visit.id + 1000
+            if sql"SELECT COUNT(*) FROM members WHERE id=$member".scalar<i64>()? == 0 &&
+               sql"SELECT COUNT(*) FROM members WHERE id>1000".scalar<i64>()? >= 128 { return play_limit() }
+        } else if fields[1] != "leave" || !v.shared { fail .Usage }
         set_playground(visit, fields[1] == "join", now)?
         return go("/")
     }
@@ -64,23 +71,32 @@ priv fn respond_to_form(req: http.Request, action: str, visit: Visit, now: i64, 
         reset_space(visit)?
         return go("/")
     }
+    if v.shared && (action == "publish" || action == "comment") &&
+       !play_available(v.space, v.member, now)? { return play_limit() }
     if action == "publish" {
         let id = publish_link(v, fields[1].trim(), fields[2].trim())?
+        if v.shared { play_charge(v.space, v.member, now)? }
         return go("/stories/$id")
     }
     let id = request_id(req)?
-    if visible_story(v, id)? is .None { fail .NotFound }
+    let story = visible_story(v, id)? ?? fail sql.Error.NotFound
+    if action == "feedback" {
+        let item = std.num.parse_i64(fields[1]) ?? fail sql.Error.Usage
+        return feedback(v, story, item, fields[2])?
+    }
     if action == "vote" {
         let _ = cast_vote(v, id)?
         return go("/stories/$id")
     }
     if action != "comment" { fail .NotFound }
     let parent = if fields[1] == "0" { 0i64 } else { vamp_web.positive_id(fields[1]) ?? fail sql.Error.Usage }
+    if v.shared && sql"SELECT COUNT(*) FROM comments WHERE space=${v.space}".scalar<i64>()? >= 2000 { return play_limit() }
     let comment = leave_comment(v, id, parent, fields[2].trim())?
+    if v.shared { play_charge(v.space, v.member, now)? }
     go("/stories/$id#comment-$comment")
 }
 
-priv fn dispatch_stories(req: http.Request, action: str, playground: bool) -> http.Response
+priv fn dispatch_stories(req: http.Request, action: str, playground: bool, postgres: bool) -> http.Response
     needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let token = visitor_token(req)
@@ -88,9 +104,9 @@ priv fn dispatch_stories(req: http.Request, action: str, playground: bool) -> ht
         // Resolve the character and form proof again under the same write lock as the mutation.
         return sql.tx_write(|mut tx: sql.Tx| -> http.Response {
             provide { sql.InTx(tx.id()) } {
-                mysql_writer()?
+                play_writer(postgres)?
                 let .Some(visit) = visit_for(token, now)? else { return http.Response.status(403) }
-                respond_to_form(req, action, visit, now, playground)?
+                respond_to_form(req, action, visit, now, sharing_open(playground)?)?
             }
         })?
     }
@@ -100,11 +116,13 @@ priv fn dispatch_stories(req: http.Request, action: str, playground: bool) -> ht
         .Some(value) => value.clone(),
         .None => create_visit(fresh, now)?,
     }
-    let v = resolve_viewer(visit, now, playground)?
+    let open = sharing_open(playground)?
+    let v = resolve_viewer(visit, now, open || visit.shared == 1)?
+    if v.shared && !open { return closed_board(v) }
     if v.shared && story_count(v.space)? == 0 {
         sql.tx_write(|mut tx: sql.Tx| -> () {
             provide { sql.InTx(tx.id()) } {
-                mysql_writer()?
+                play_writer(postgres)?
                 seed_board(v.space, -v.space * 86_400)?
             }
         })?
@@ -116,10 +134,10 @@ priv fn dispatch_stories(req: http.Request, action: str, playground: bool) -> ht
     res
 }
 
-priv fn stories_response(req: http.Request, action: str, playground: bool) -> http.Response
+priv fn stories_response(req: http.Request, action: str, playground: bool, postgres: bool) -> http.Response
     needs { sql.Db, std.sys.Clock, std.sys.Random } {
     let response = try {
-        dispatch_stories(req, action, playground)?
+        dispatch_stories(req, action, playground, postgres)?
     } catch {
         sql.Error.Usage => http.Response.text(422, "Check the form fields and try again."),
         sql.Error.Constraint => http.Response.text(422, "The board or thread has reached its limit."),

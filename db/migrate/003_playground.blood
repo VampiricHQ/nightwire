@@ -1,0 +1,21 @@
+namespace nightwire
+
+// A report key identifies one review decision even if a later generation
+// reuses the same demo IDs. Shared rows expire with the underlying content.
+priv fn playground_schema(postgres: bool) -> sql.Migration {
+    let n = if postgres { "BIGINT" } else { "INTEGER" }
+    sql.Migration { version: 3, name: "playground", up: "
+        CREATE TABLE play_pause (id $n PRIMARY KEY);
+        CREATE TABLE play_rates (
+            room $n NOT NULL, actor $n NOT NULL, began $n NOT NULL, used $n NOT NULL,
+            PRIMARY KEY(room,actor)
+        );
+        CREATE TABLE play_blocks (
+            room $n NOT NULL, low $n NOT NULL, high $n NOT NULL, PRIMARY KEY(room,low,high)
+        );
+        CREATE TABLE play_reports (
+            ticket TEXT NOT NULL PRIMARY KEY, room $n NOT NULL, kind $n NOT NULL, item $n NOT NULL,
+            author $n NOT NULL, reporter $n NOT NULL, sample TEXT NOT NULL, verdict $n NOT NULL,
+            UNIQUE(room,kind,item)
+        )" }
+}

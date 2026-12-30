@@ -12,14 +12,16 @@ test "PostgreSQL Nightwire request journeys, expiry, racing votes and reopen" {
         let password = std.sys.Env.var("NIGHTWIRE_PG_PASSWORD") ?? fail sql.Error.Usage
         let prefix = std.sys.Env.var("NIGHTWIRE_PG_PREFIX") ?? fail sql.Error.Usage
         if prefix.is_empty() || port == 0 || password.is_empty() { fail sql.Error.Usage }
-        for scenario in ["front", "publish", "thread", "shared", "expiry", "race"] {
+        let operator_key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        for scenario in ["playground", "front", "publish", "thread", "shared", "expiry", "race"] {
             let pool = sql.pg.PoolConfig {
                 pg: .{ host: "127.0.0.1", port, user: "nightprobe", password: password.clone(),
                        database: "$prefix$scenario", sslmode: .Disable, connect_timeout_ms: 3000 },
                 max_size: 2, acquire_timeout_ms: 500, test_on_checkout: true,
             }
             let sol = Browser { cookie: "", proof: "" }
-            provide { sql.pg.Open(pool), Application(.{ postgres: true }, app_routes(false)) } {
+            provide { sql.pg.Open(pool), Application(.{ postgres: true, moderator_digest: operator_digest(operator_key),
+                      playground: scenario == "playground" }, app_routes(false)) } {
                 assert sql.Db.dialect() == .Postgres
                 assert sql"SELECT current_setting('fsync')".scalar<str>()? == "on"
                 assert sql"SELECT current_setting('synchronous_commit')".scalar<str>()? == "on"
@@ -31,6 +33,7 @@ test "PostgreSQL Nightwire request journeys, expiry, racing votes and reopen" {
                 if scenario == "shared" { shared_check(true)? }
                 if scenario == "expiry" { provide { std.sys.Clock.Test } { expiry_check(true)? } }
                 if scenario == "race" { sol = postgres_race(pool)? }
+                if scenario == "playground" { playground_journey(operator_key, true)? }
                 assert http.call(.Get, "/ready").status == 200
             }
             provide { sql.pg.Open(pool), Application(.{ postgres: true }, app_routes(false)) } {
@@ -64,7 +67,7 @@ priv fn pg_vote(pool: sql.pg.PoolConfig, visitor: Browser, ready: std.sync.Chann
 priv fn postgres_race(pool: sql.pg.PoolConfig) -> Browser
     needs { sql.Db, http.App, std.r#test.Asserts, std.sys.Clock, std.sys.Random,
             std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks } fails { sql.Error } {
-    assert sql.migrate(migrations(true))? == 2
+    assert sql.migrate(migrations(true))? == migrations().len()
     let sol = new_browser()
     sol.proof = proof_from(post_form(sol, "/viewer", "&actor=22"))
     let ready = std.sync.Channel.new<bool>(2)

@@ -1,6 +1,7 @@
 namespace nightwire
 
 priv struct AppConfig {
+    moderator_digest: str = "",
     environment: vamp_web.Environment = .Test,
     workers: bool = false,
     playground: bool = false,

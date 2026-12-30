@@ -1,8 +1,10 @@
 # Nightwire
 
+[MongoDB model and native replica tests](mongodb/README.md) run separately from the SQL server. See the [shared playground guide](PLAYGROUND.md) for moderation and limits.
+
 A tiny newspaper for the night shift. Submit a link, vote it onto the front page and follow a conversation through nested replies. This server-rendered [Vampiric Web](https://github.com/maplepreneur/vampiric-web) app uses Blood 0.0.24. SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The same queries work with [Hemocortex](https://github.com/maplepreneur/hemocortex) embedded or over loopback.
 
-The example runs from this checkout. It includes the Vampiric 0.0.1 web and server packages, a package lock, two migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
+The example runs from this checkout. It includes the Vampiric 0.0.1 web and server packages, a package lock, three migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
 
 [MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
 It also supports the existing database modes. The standard app keeps SQLite as its default.
@@ -70,7 +72,7 @@ visitor and checks the rows after reopening SQLite and embedded Hemocortex twice
 
 ### Try a shared board on loopback
 
-After preparing the database, start the native executable directly. The Vampiric CLI filters environment variables when starting the server.
+Prepare the database and follow the [operator guide](PLAYGROUND.md) to set `NIGHTWIRE_MODERATOR` privately. Start the native executable directly. The Vampiric CLI filters environment variables when starting the server.
 
 ```sh
 blood build nightwire.main -o tmp/nightwire
@@ -79,7 +81,7 @@ NIGHTWIRE_SHARED=1 tmp/nightwire server --database tmp/development.sqlite3 --por
 
 Join the shared board explicitly from two different browser profiles. Each receives a separate fictional identity. Cast a vote in one profile and reload the other. The shared edition changes at midnight UTC. Leaving it restores the private board. Expired records are collected when a new visitor starts a session.
 
-Shared mode is a local experiment. Use fictional content only. The app limits a board to 200 stories and a story to 100 comments with four reply levels. Public moderation, rate limits, automatic browser updates and comparative benchmarks remain future work. Keep the app on loopback.
+Shared mode is a local experiment. Use fictional content only. The app limits a board to 200 stories and a story to 100 comments with four reply levels. Use **Report** or **Block reader** on another guest’s contribution. The local operator can pause sharing and review reports. Keep the app on loopback.
 
 ## Implementation
 

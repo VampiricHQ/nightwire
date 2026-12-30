@@ -24,7 +24,7 @@ priv fn sidebar(v: Viewer) -> html.Html {
     let button = if v.playground {
         html"""
         <form method="post" action="/playground" class="join">$auth
-          <p>Meet other readers on a shared board. Everyone there can see what you post.</p>
+          <p>Anyone in the shared board can see your posts. Reports send one item to the operator.</p>
           <button class="outline" name="mode" value="join">Join shared board</button>
         </form>
         """
@@ -112,6 +112,7 @@ priv fn story_card(v: Viewer, story: Story) -> html.Html {
         <h1><a href="/stories/$id">${story.title}</a></h1>
         <a href="$source" class="source" rel="nofollow noreferrer ugc">$host ↗</a>
         <div class="actions">$vote <a href="/stories/$id#discussion">$label</a></div>
+        ${feedback_controls(v, id, 0, story.author_id)}
       </div>
     </article>
     """
@@ -141,6 +142,7 @@ priv fn submit_form(v: Viewer) -> html.Html {
           $auth
           <label>Headline<input type="text" required maxlength="160" name="title" placeholder="Midnight edition"></label>
           <label>Link<input type="url" required maxlength="1024" name="url" pattern="https://.+" placeholder="https://example.org/story"></label>
+          ${audience(v)}
           <button class="button">Post as ${v.name}</button>
         </form>
       </div>
@@ -154,6 +156,7 @@ priv fn reply_box(v: Viewer, story: i64, parent: i64, label: str) -> html.Html {
         $auth
         <input type="hidden" name="parent" value="$parent">
         <label>$label<textarea name="body" required maxlength="1200" rows="3" placeholder="Join the discussion…"></textarea></label>
+        ${audience(v)}
         <button class="button">Send as ${v.name}</button>
       </form>
     """
@@ -172,6 +175,7 @@ priv fn thread(v: Viewer, story: i64, comments: [Comment], parent: i64) -> html.
           <article class="comment" id="comment-${comment.id}">
             <h3>${comment.author}</h3>
             <p>${comment.body}</p>
+            ${feedback_controls(v, story, comment.id, comment.author_id)}
             $form $children
           </article>
         """)
