@@ -1,0 +1,126 @@
+namespace nightwire_mongo
+
+pub fn local_uri(text: str) -> str fails { vamp_mongodb.Error } {
+    let port = std.num.parse_u16(text) ?? fail vamp_mongodb.Error.Configuration
+    if port == 0 || text != "$port" { fail .Configuration }
+    "mongodb://127.0.0.1:$port/?directConnection=true&replicaSet=vamp_preflight&readConcernLevel=majority&w=majority&journal=true&retryWrites=false&serverSelectionTimeoutMS=5000&socketTimeoutMS=5000"
+}
+
+pub fn require_replica() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let info = vamp_mongodb.Session.info()?
+    if info.replica != "vamp_preflight" || info.hosts != ["127.0.0.1:27017"] ||
+       info.primary != info.hosts[0] || info.wire_version != 25 ||
+       !info.majority || !info.journal || info.retry_writes || info.read_level != "majority" {
+        fail .Configuration
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct Schema { version: i64 = 1, last_space: i64 = 0 }
+
+@derive(std.Json)
+pub struct Visit {
+    space: i64, actor: i64 = 11, proof: str, expires: i64, deadline: i64,
+    generation: i64 = 1, total: i64 = 2, revision: i64 = 0
+}
+
+pub fn prepare() -> i64 needs { vamp_mongodb.Native, vamp_mongodb.Clients } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(false) } {
+        require_replica()?
+        install_indexes()?
+        vamp_mongodb.Session.index("visits", "board", [.{field: "space"}], true)?
+    }
+    provide { vamp_mongodb.Checkout(true) } {
+        let applied = if record<Schema>("schema", "http")? is .Some(state) {
+            if state.version != 1 { fail .Configuration }
+            0i64
+        } else {
+            vamp_mongodb.Session.insert("schema", "http", value(Schema {})?)?
+            seed_members()?
+            1i64
+        }
+        vamp_mongodb.Session.commit()?
+        applied
+    }
+}
+
+pub fn ready() -> bool needs { vamp_mongodb.Native, vamp_mongodb.Clients } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(false) } {
+        require_replica()?
+        let state = record<Schema>("schema", "http")? ?? return false
+        state.version == 1 && member_name(11)? == "Mira" && member_name(22)? == "Sol" && member_name(33)? == "Ren"
+    }
+}
+
+pub fn create_visit(token: str, proof: str, now: i64, deadline: i64) -> Visit
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let state = record<Schema>("schema", "http")? ?? fail vamp_mongodb.Error.Configuration
+    if state.version != 1 { fail .Configuration }
+    state.last_space += 1
+    vamp_mongodb.Session.put("schema", "http", value(state)?)?
+    let visit = Visit { space: state.last_space, proof: proof.clone(), expires: now + 86400, deadline }
+    vamp_mongodb.Session.insert("visits", token, value(visit)?)?
+    seed_links(visit.space)?
+    visit
+}
+
+pub fn visit_for(token: str, now: i64) -> Option<Visit> needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if token.len() != 64 { return .None }
+    for i in 0..token.len() {
+        if !std.text.is_ascii_alnum(token.byte(i)) { return .None }
+    }
+    let found = record<Visit>("visits", token)? ?? return .None
+    if found.expires <= now { return .None }
+    .Some(found)
+}
+
+// The visit is deliberately a write participant. A concurrent reset or
+// character change cannot commit alongside a stale form in the same space.
+pub fn save(token: str, visit: Visit) needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let next = visit.clone()
+    next.revision += 1
+    vamp_mongodb.Session.put("visits", token, value(next)?)?
+}
+
+pub fn publish(visit: Visit, title: str, url: str) -> i64 needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if visit.total >= 200 || title.is_empty() || title.len() > 160 || url.len() > 1024 { fail .InvalidKey }
+    let id = visit.total + 41
+    let link = Link { space: visit.space, id, author: visit.actor, title: title.clone(), url: url.clone() }
+    vamp_mongodb.Session.insert("stories", "${visit.space}:$id", value(link)?)?
+    id
+}
+
+pub fn vote(viewer: Viewer, story: i64) needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let request = Vote { key: "vote-$story-${viewer.member}", second: 0, space: viewer.space, story, member: viewer.member }
+    let _ = apply_vote(request)?
+}
+
+// The HTTP app uses one stable receipt and one event per business key.
+// Delete by those exact keys, in bounded batches within the reset transaction.
+pub fn reset(visit: Visit, proof: str, deadline: i64) -> Visit needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let space = visit.space
+    let filter = json("{\"value.space\":$space}")?
+    loop {
+        let votes = rows<Vote>("votes", filter, [.{field: "story"}, .{field: "member"}], 0, 100)?
+        for vote in votes {
+            let key = business_key(vote)
+            vamp_mongodb.Session.delete("votes", key)?
+            vamp_mongodb.Session.delete("events", key)?
+            vamp_mongodb.Session.delete("receipts", "$space:${vote.key}")?
+        }
+        if votes.len() < 100 { break }
+    }
+    loop {
+        let comments = rows<Comment>("comments", filter, [.{field: "id"}], 0, 100)?
+        for comment in comments { vamp_mongodb.Session.delete("comments", "$space:${comment.id}")? }
+        if comments.len() < 100 { break }
+    }
+    loop {
+        let stories = rows<Link>("stories", filter, [.{field: "id"}], 0, 100)?
+        for story in stories { vamp_mongodb.Session.delete("stories", "$space:${story.id}")? }
+        if stories.len() < 100 { break }
+    }
+    seed_links(space)?
+    Visit { space, proof: proof.clone(), expires: visit.expires, deadline, generation: visit.generation + 1,
+        revision: visit.revision }
+}

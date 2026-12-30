@@ -1,0 +1,40 @@
+namespace nightwire
+
+priv fn nonce() -> str needs { std.sys.Random } fails { sql.Error } {
+    let bytes = std.sys.Random.bytes(32) ?? fail sql.Error.Internal
+    std.enc.hex_str(bytes)
+}
+
+priv fn visitor_token(req: http.Request) -> str {
+    let raw = req.header("Cookie") ?? return ""
+    for cookie in raw.split(";") {
+        let token = cookie.trim().strip_prefix("nw=") ?? continue
+        return token.clone()
+    }
+    ""
+}
+
+priv fn go(to: str) -> http.Response {
+    http.Response.empty(303).with_header("Location", to)
+}
+
+priv fn request_id(req: http.Request) -> i64 fails { sql.Error } {
+    vamp_web.positive_id(req.param(0) ?? "") ?? fail sql.Error.NotFound
+}
+
+priv fn form_fields(req: http.Request, names: [str]) -> Vec<str> fails { sql.Error } {
+    let form = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail sql.Error.Usage
+    let pairs = http.parse_query_pairs(form) ?? fail sql.Error.Usage
+    vamp_web.checked_fields(pairs, names) ?? fail sql.Error.Usage
+}
+
+priv fn fields_for(req: http.Request, action: str) -> Vec<str> fails { sql.Error } {
+    match action {
+        "publish" => form_fields(req, ["proof", "title", "url"])?,
+        "viewer" => form_fields(req, ["proof", "actor"])?,
+        "comment" => form_fields(req, ["proof", "parent", "body"])?,
+        "feedback" => form_fields(req, ["proof", "item", "choice"])?,
+        "playground" => form_fields(req, ["proof", "mode"])?,
+        _ => form_fields(req, ["proof"])?,
+    }
+}

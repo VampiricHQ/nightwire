@@ -1,0 +1,44 @@
+namespace nightwire
+
+// A one-shot diagnostic during prepare. Only a checked loopback URI and a
+// constant buildInfo command reach this client. No command API is exposed.
+priv extern service BuildInfo {
+    priv fn client(@ptr uri: [u8]) -> u64 = "mongoc_client_new"
+    priv fn destroy(client: u64) = "mongoc_client_destroy"
+    priv fn doc(@ptr json: [u8], size: i64, error: u64) -> u64 = "bson_new_from_json"
+    priv fn release(doc: u64) = "bson_destroy"
+    priv fn alloc(size: u64) -> u64 = "bson_malloc0"
+    priv fn free(ptr: u64) = "bson_free"
+    priv fn command(client: u64, @ptr db: [u8], doc: u64, prefs: u64, reply: u64, error: u64) -> bool = "mongoc_client_command_simple"
+    priv fn json(doc: u64, @ptr mut size: [u64]) -> Option<std.ffi.CStr> = "bson_as_relaxed_extended_json"
+    priv fn free_json(text: std.ffi.CStr) = "bson_free"
+}
+
+@derive(std.Json)
+priv struct BuildResponse { version: str }
+
+priv fn server_version(uri: str) -> str needs { BuildInfo } fails { vamp_mongodb.Error } {
+    let client = BuildInfo.client("$uri\0")
+    if client == 0 { fail vamp_mongodb.Error.Connection }
+    defer BuildInfo.destroy(client)
+    let request = r#"{"buildInfo":1}"#
+    let doc = BuildInfo.doc(request, request.len().to_i64(), 0)
+    if doc == 0 { fail vamp_mongodb.Error.Document }
+    defer BuildInfo.release(doc)
+    // libbson 2.x statically asserts sizeof(bson_t) == 128. The command
+    // initializes caller-owned storage even when the command fails.
+    let reply = BuildInfo.alloc(128)
+    if reply == 0 { fail vamp_mongodb.Error.Document }
+    defer BuildInfo.free(reply)
+    let ok = BuildInfo.command(client, b"admin\0", doc, 0, reply, 0)
+    defer BuildInfo.release(reply)
+    if !ok { fail vamp_mongodb.Error.Read }
+    let size = [0u64]
+    let raw = BuildInfo.json(reply, mut size) ?? fail vamp_mongodb.Error.Document
+    defer BuildInfo.free_json(raw)
+    if size[0] > 1_048_576 { fail vamp_mongodb.Error.TooLarge }
+    let text = raw.to_str() ?? fail vamp_mongodb.Error.Document
+    let info = std.json.decode<BuildResponse>(text) ?? fail vamp_mongodb.Error.Document
+    if !info.version.starts_with("8.0.") { fail vamp_mongodb.Error.Configuration }
+    info.version
+}

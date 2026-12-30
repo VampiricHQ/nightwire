@@ -13,7 +13,7 @@ priv struct Link {
 }
 
 @derive(Eq)
-pub struct Story { id: i64, title: str, url: str, author: str, points: i64, replies: i64, voted: bool }
+pub struct Story { id: i64, title: str, url: str, author: str, author_id: i64, points: i64, replies: i64, voted: bool }
 
 @derive(std.Json, Eq)
 pub struct Vote { key: str, second: i64, space: i64, story: i64, member: i64 }
@@ -30,38 +30,57 @@ pub struct Comment { space: i64, story: i64, id: i64, parent: Option<i64>, autho
 pub fn seed_board(space: i64) needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
     if space < 0 { fail .Configuration }
     provide { vamp_mongodb.Checkout(true) } {
-        for (id, name) in [(11i64, "Mira"), (22i64, "Sol"), (33i64, "Ren")] {
-            vamp_mongodb.Session.put("members", "$id", value(Member { id, name: name.clone() })?)?
-        }
-        for link in [
-            Link { space, id: 7, author: 33, title: "A field guide to the bats above our rooftops", url: "https://www.nps.gov/subjects/bats/index.htm" },
-            Link { space, id: 42, author: 11, title: "The Moon, mapped in a year of changing light", url: "https://science.nasa.gov/moon/" }
-        ] {
-            let key = "$space:${link.id}"
-            if vamp_mongodb.Session.get("stories", key)? is .None {
-                vamp_mongodb.Session.insert("stories", key, value(link)?)?
-            }
-        }
+        seed_members()?
+        seed_links(space)?
         vamp_mongodb.Session.commit()?
+    }
+}
+
+priv fn seed_members() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    for (id, name) in [(11i64, "Mira"), (22i64, "Sol"), (33i64, "Ren")] {
+        vamp_mongodb.Session.put("members", "$id", value(Member { id, name: name.clone() })?)?
+    }
+}
+
+priv fn seed_links(space: i64) needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    for link in [
+        Link { space, id: 7, author: 33, title: "A field guide to the bats above our rooftops", url: "https://www.nps.gov/subjects/bats/index.htm" },
+        Link { space, id: 42, author: 11, title: "The Moon, mapped in a year of changing light", url: "https://science.nasa.gov/moon/" }
+    ] {
+        let key = "$space:${link.id}"
+        if vamp_mongodb.Session.get("stories", key)? is .None {
+            vamp_mongodb.Session.insert("stories", key, value(link)?)?
+        }
     }
 }
 
 pub fn visible_story(viewer: Viewer, id: i64, offset: i64 = 0) -> Option<Story>
     needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    provide { vamp_mongodb.Checkout(true) } {
+        let story = story_in_session(viewer, id, offset)?
+        vamp_mongodb.Session.commit()?
+        story
+    }
+}
+
+pub fn story_in_session(viewer: Viewer, id: i64, offset: i64 = 0) -> Option<Story>
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
     if id < 0 || offset < 0 || viewer.space < 0 { return .None }
     let space = viewer.space
     let selected = if id == 0 { "" } else { ",\"value.id\":$id" }
     let query = json("{\"value.space\":$space$selected}")?
-    provide { vamp_mongodb.Checkout(true) } {
-        let page = rows<Link>("stories", query, rank(), offset.to_u64(), 1)?
-        if page.is_empty() { return .None }
-        let link = page[0]
-        let author = record<Member>("members", "${link.author}")? ?? fail vamp_mongodb.Error.Document
-        let voted = vamp_mongodb.Session.get("votes", "$space:${link.id}:${viewer.member}")? is .Some
-        vamp_mongodb.Session.commit()?
-        .Some(Story { id: link.id, title: link.title.clone(), url: link.url.clone(), author: author.name,
-            points: link.points, replies: link.replies, voted })
-    }
+    let page = rows<Link>("stories", query, rank(), offset.to_u64(), 1)?
+    if page.is_empty() { return .None }
+    let link = page[0]
+    let author = member_name(link.author)?
+    let voted = vamp_mongodb.Session.get("votes", "$space:${link.id}:${viewer.member}")? is .Some
+    .Some(Story { id: link.id, title: link.title.clone(), url: link.url.clone(), author, author_id: link.author,
+        points: link.points, replies: link.replies, voted })
+}
+
+pub fn member_name(id: i64) -> str needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let who = record<Member>("members", "$id")? ?? fail vamp_mongodb.Error.Document
+    who.name
 }
 
 priv fn business_key(request: Vote) -> str { "${request.space}:${request.story}:${request.member}" }
@@ -73,7 +92,7 @@ priv fn replay(saved: Receipt, request: Vote) -> bool fails { vamp_mongodb.Error
 
 // A replay returns the saved result. A different key for the same vote
 // creates a no-op receipt without a second score change or notification.
-priv fn apply_vote(request: Vote) -> bool needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+pub fn apply_vote(request: Vote) -> bool needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
     if request.key.is_empty() || request.key.len() > 128 || request.second < 0 { fail .InvalidKey }
     let key = "${request.space}:${request.key}"
     if record<Receipt>("receipts", key)? is .Some(previous) { return replay(previous, request)? }
@@ -108,25 +127,31 @@ pub fn visible_comments(viewer: Viewer, story: i64) -> Vec<Comment>
 
 pub fn leave_comment(viewer: Viewer, story: i64, parent: i64, body: str)
     -> i64 needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
-    if body.is_empty() || body.len() > 1200 { fail .Document }
-    let space = viewer.space
     provide { vamp_mongodb.Checkout(true) } {
-        let link = record<Link>("stories", "$space:$story")? ?? fail vamp_mongodb.Error.InvalidKey
-        if link.replies >= 100 || vamp_mongodb.Session.get("members", "${viewer.member}")? is .None { fail .InvalidKey }
-        let depth = 0i64
-        if parent != 0 {
-            let reply = record<Comment>("comments", "$space:$parent")? ?? fail vamp_mongodb.Error.InvalidKey
-            if reply.story != story || reply.depth >= 4 { fail .InvalidKey }
-            depth = reply.depth + 1
-        }
-        let scope = json("{\"value.space\":$space}")?
-        let last = rows<Comment>("comments", scope, [.{field: "id", descending: true}], 0, 1)?
-        let id = if last.is_empty() { 1i64 } else { last[0].id + 1 }
-        let reply_to: Option<i64> = if parent == 0 { .None } else { .Some(parent) }
-        let row = Comment { space, story, id, parent: reply_to, author: viewer.member, body: body.clone(), depth }
-        vamp_mongodb.Session.insert("comments", "$space:$id", value(row)?)?
-        vamp_mongodb.Session.update_one("stories", "$space:$story", json("{}")?, json(r#"{"$inc":{"value.replies":1}}"#)?)?
+        let id = comment_in_session(viewer, story, parent, body)?
         vamp_mongodb.Session.commit()?
         id
     }
+}
+
+pub fn comment_in_session(viewer: Viewer, story: i64, parent: i64, body: str)
+    -> i64 needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    if body.is_empty() || body.len() > 1200 { fail .Document }
+    let space = viewer.space
+    let link = record<Link>("stories", "$space:$story")? ?? fail vamp_mongodb.Error.InvalidKey
+    if link.replies >= 100 || vamp_mongodb.Session.get("members", "${viewer.member}")? is .None { fail .InvalidKey }
+    let depth = 0i64
+    if parent != 0 {
+        let reply = record<Comment>("comments", "$space:$parent")? ?? fail vamp_mongodb.Error.InvalidKey
+        if reply.story != story || reply.depth >= 4 { fail .InvalidKey }
+        depth = reply.depth + 1
+    }
+    let scope = json("{\"value.space\":$space}")?
+    let last = rows<Comment>("comments", scope, [.{field: "id", descending: true}], 0, 1)?
+    let id = if last.is_empty() { 1i64 } else { last[0].id + 1 }
+    let reply_to: Option<i64> = if parent == 0 { .None } else { .Some(parent) }
+    let row = Comment { space, story, id, parent: reply_to, author: viewer.member, body: body.clone(), depth }
+    vamp_mongodb.Session.insert("comments", "$space:$id", value(row)?)?
+    vamp_mongodb.Session.update_one("stories", "$space:$story", json("{}")?, json(r#"{"$inc":{"value.replies":1}}"#)?)?
+    id
 }

@@ -1,0 +1,38 @@
+namespace nightwire_mongo
+
+// Only the canonical smoke sequence on a fresh, disposable database passes.
+// Read the records from a new checkout. No state comes from the HTTP process.
+pub fn verify() -> bool needs { vamp_mongodb.Native, vamp_mongodb.Clients } fails { vamp_mongodb.Error } {
+    if !ready()? { return false }
+    provide { vamp_mongodb.Checkout(true) } {
+        let valid = persisted_journey()?
+        vamp_mongodb.Session.commit()?
+        valid
+    }
+}
+
+priv fn persisted_journey() -> bool needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let all = json("{}")?
+    let visits = rows<Visit>("visits", all, [.{field: "space"}], 0, 2)?
+    if visits.len() != 1 || visits[0].space != 1 || visits[0].actor != 22 || visits[0].total != 2 { return false }
+    let sol = Viewer { space: 1, member: 22 }
+    let first = story_in_session(sol, 0, 0)? ?? return false
+    let second = story_in_session(sol, 0, 1)? ?? return false
+    if first.id != 42 || first.author_id != 11 || first.points != 1 || !first.voted || first.replies != 2 ||
+       second.id != 7 || second.author_id != 33 || second.points != 0 || second.voted || second.replies != 0 ||
+       story_in_session(sol, 0, 2)? is .Some { return false }
+    let votes = rows<Vote>("votes", all, [.{field: "story"}], 0, 2)?
+    let events = rows<Event>("events", all, [.{field: "story"}], 0, 2)?
+    let receipts = rows<Receipt>("receipts", all, [.{field: "changed"}], 0, 2)?
+    let request = Vote { key: "vote-42-22", second: 0, space: 1, story: 42, member: 22 }
+    if votes.len() != 1 || votes[0] != request || receipts.len() != 1 ||
+       !receipts[0].changed || receipts[0].request != request || events.len() != 1 ||
+       events[0].kind != "ScoreChanged" || events[0].space != 1 || events[0].story != 42 || events[0].member != 22 { return false }
+    let comments = rows<Comment>("comments", all, [.{field: "id"}], 0, 3)?
+    comments.len() == 2 && comments[0].space == 1 && comments[0].story == 42 &&
+        comments[0].id == 1 && comments[0].author == 22 && comments[0].body == "Moonrise" &&
+        comments[0].depth == 0 && comments[0].parent is .None &&
+        comments[1].space == 1 && comments[1].story == 42 && comments[1].id == 2 &&
+        comments[1].author == 22 && comments[1].body == "Midnight" &&
+        comments[1].depth == 1 && comments[1].parent == .Some(1)
+}

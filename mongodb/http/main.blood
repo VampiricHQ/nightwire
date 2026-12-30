@@ -1,0 +1,107 @@
+namespace nightwire
+
+priv const RELEASE_BUILD: bool = false
+
+priv fn local_uri(target: str) -> str fails { vamp_mongodb.Error } {
+    let text = target.strip_prefix("mongo:") ?? fail vamp_mongodb.Error.Configuration
+    nightwire_mongo.local_uri(text)?
+}
+
+priv fn action_workers(config: AppConfig, count: u64, queue: std.sync.Channel<vamp_server.ActionJob>)
+    needs { std.tasks.Tasks, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random, std.sys.Clock } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0u64..count {
+            let task = fork {
+                provide { Application(config, story_endpoints()) } { vamp_server.handle_actions(queue) }
+            }
+            tasks.push_linear(move task)
+        }
+        for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
+    }
+}
+
+priv fn serve(port: u16, limits: vamp_web.ServerLimits, signals: std.sys.SignalWatcher)
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+            std.sys.Signals, std.sys.Fs, std.sys.Env, std.tasks.Tasks, vamp_mongodb.Clients, vamp_mongodb.Native }
+    fails { std.sys.IoError, http.RouteConflict, vamp_mongodb.Error } {
+    if !nightwire_mongo.ready()? { fail vamp_mongodb.Error.Configuration }
+    let profile = app_profile(false) ?? fail vamp_mongodb.Error.Configuration
+    let assets = vamp_server.load_assets(".", std.sys.Env.var("VAMP_ASSET_SOURCE") == .Some("1"))
+        ?? fail std.sys.io(.Invalid, "static assets")
+    let config = AppConfig { assets: move assets, environment: profile.environment, workers: true }
+    let pool = http.WorkerPool.new(.{workers: limits.workers, offload: .{max_in_flight: limits.max_in_flight}})
+        ?? fail std.sys.io(.Invalid, "worker pool")
+    defer pool.release()
+    let queue = std.sync.Channel.new<vamp_server.ActionJob>(limits.workers)
+    defer queue.close_drain(vamp_server.discard_action)
+    let (server, handle) = vamp_server.bind(.{port, drain_ms: limits.drain_ms})?
+    defer handle.release()
+    provide { Application(config, story_endpoints()), http.Exchange.FromApp, vamp_server.Guarded(profile),
+              http.SseHub.None, http.Ticker.None, http.PipeLane.None, vamp_server.ActionWorkers(queue) } {
+        scope {
+            let owner = fork { action_workers(config, limits.workers, queue) }
+            defer std.tasks.Task.join_ok(move owner)
+            defer queue.close()
+            vamp_server.serve_workers(move server, signals, pool, .Some(limits))?
+        }
+    }
+}
+
+priv fn run(args: [str])
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random,
+            std.sys.Signals, std.sys.Fs, std.sys.Env, std.tasks.Tasks, vamp_mongodb.Native, BuildInfo }
+    fails { std.sys.IoError, http.RouteConflict, vamp_mongodb.Error } {
+    if args.len() == 4 && args[0] == "db" && args[2] == "--database" {
+        provide { vamp_mongodb.Pooled(local_uri(args[3])?, "nightwire_http", 1) } {
+            if args[1] == "prepare" {
+                let version = std.json.encode(server_version(local_uri(args[3])?)?)
+                let applied = nightwire_mongo.prepare()?
+                std.sys.Stdio.write_out_no_sigpipe("{\"provider\":\"mongodb\",\"applied\":$applied,\"version\":$version}\n")?
+                return
+            }
+            if args[1] == "verify" && nightwire_mongo.verify()? {
+                std.sys.Stdio.write_out_no_sigpipe("{\"provider\":\"mongodb\",\"verified\":true}\n")?
+                return
+            }
+            fail vamp_mongodb.Error.Configuration
+        }
+    }
+    if args.len() < 3 || args[0] != "server" || args[1] != "--database" { fail vamp_mongodb.Error.Configuration }
+    let uri = local_uri(args[2])?
+    let port: Option<u16> = .None
+    let workers: Option<u64> = .None
+    let i = 3u64
+    while i < args.len() {
+        if i + 1 == args.len() { fail vamp_mongodb.Error.Configuration }
+        if args[i] == "--port" && port is .None {
+            port = .Some(std.num.parse_u16(args[i+1]) ?? fail vamp_mongodb.Error.Configuration)
+        } else if args[i] == "--workers" && workers is .None {
+            workers = .Some(std.num.parse_u64(args[i+1]) ?? fail vamp_mongodb.Error.Configuration)
+        } else { fail vamp_mongodb.Error.Configuration }
+        i += 2
+    }
+    let limits = vamp_web.server_limits(workers, .None, .None, .None) ?? fail vamp_mongodb.Error.Configuration
+    if limits.workers > std.num.max<u64>(1, http.WorkerPool.max_workers() / 2) { fail vamp_mongodb.Error.Configuration }
+    // Block signals before libmongoc starts its monitoring threads.
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try signals.close() }
+    provide { vamp_mongodb.Pooled(uri, "nightwire_http", limits.workers.to_u32()) } { serve(port ?? 3101, limits, signals)? }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Random.Live, std.sys.SystemProcess, std.sys.Signals.Live, std.tasks.PoolTasks, vamp_mongodb.Native, BuildInfo } {
+        vamp_mongodb.initialize()
+        defer vamp_mongodb.shutdown()
+        try {
+            run(std.os.args())?
+            0u8
+        } catch {
+            _ => {
+                std.sys.Stdio.write_err_bytes_no_sigpipe("Nightwire MongoDB command failed. Check the disposable replica and prepared schema.\n")?
+                1u8
+            },
+        }
+    }
+}

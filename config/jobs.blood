@@ -90,7 +90,9 @@ priv fn dispatch_jobs(args: [str]) -> u8
     if args.len() != 5 || !vamp_web.job_name(args[3]) { return task_error(2, "usage")? }
     let operation = args[1]
     let path = args[2]
-    if path.starts_with("mysql:") || path.starts_with("pg:") || vamp_hemocortex.selected(path) { return task_error(2, "jobs_require_sqlite")? }
+    if mongo_target(path) || path.starts_with("mysql:") || path.starts_with("pg:") || vamp_hemocortex.selected(path) {
+        return task_error(2, "jobs_require_sqlite")?
+    }
     let queue = args[3]
     if !std.sys.Fs.exists(path)? { return task_error(1, "prepare")? }
     let report = try {

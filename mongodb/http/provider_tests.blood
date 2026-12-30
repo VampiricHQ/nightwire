@@ -1,0 +1,120 @@
+namespace nightwire
+
+// Use the SQL application's parser for the actual rendered forms and links.
+priv const EPOCH: i64 = 1735689600
+
+test "the MongoDB executable never accepts a file, remote URI or malformed port" {
+    for target in ["tmp/demo.hcx", "mongo:0", "mongo:01", "mongo:65536", "mongo:27017/?x=1",
+                   "mongo://127.0.0.1:27017", "mongodb://example.invalid"] {
+        assert (try local_uri(target)) is .Err(.Configuration)
+    }
+    assert local_uri("mongo:1234")?.starts_with("mongodb://127.0.0.1:1234/")
+}
+
+priv fn vote_worker(jar: VisitorJar, vote: Submission, ready: std.sync.Channel<bool>, start: std.sync.Channel<bool>)
+    -> bool needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random, std.sys.Clock } {
+    provide { Application(.{}, story_endpoints()) } {
+        if !(ready.try_send(true) is .Ok) || !(start.recv_timeout(5_000_000_000) is .Ok) { return false }
+        let headers = "Cookie: ${jar.cookie}\r\nContent-Type: application/x-www-form-urlencoded"
+        let response = http.call(.Post, vote.path, headers, vote.fields)
+        response.status == 303 && response.header("Location") == .Some("/stories/42")
+    }
+}
+
+priv fn race(jar: VisitorJar, vote: Submission)
+    needs { std.tasks.Tasks, vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random, std.sys.Clock, std.r#test.Asserts } {
+    let ready = std.sync.Channel.new<bool>(2)
+    let start = std.sync.Channel.new<bool>(2)
+    defer ready.release()
+    defer start.release()
+    scope {
+        let a = fork { vote_worker(jar, vote, ready, start) }
+        let b = fork { vote_worker(jar, vote, ready, start) }
+        for _ in 0..2 { assert ready.recv_timeout(5_000_000_000) is .Ok }
+        for _ in 0..2 { assert start.try_send(true) is .Ok }
+        assert std.tasks.Task.join_ok(move a)
+        assert std.tasks.Task.join_ok(move b)
+    }
+}
+
+priv fn first_journey() -> VisitorJar needs { http.App, std.r#test.Asserts, std.tasks.Tasks,
+    vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Random, std.sys.Clock } {
+    let sol = new_jar()
+    let initial = read_page(sol, "/")
+    assert initial.contains("href=\"/stories/7\"")
+    let switcher = rendered(initial, "/viewer", "actor", "22")
+    assert follow(sol, switcher).contains("Reading as Sol")
+    let _ = follow(sol, switcher, 403)
+    let page = read_page(sol, "/page/2")
+    assert page.contains("href=\"/stories/42\"")
+    let vote = rendered(page, "/stories/42/vote")
+    race(sol, vote)
+    assert follow(sol, vote).contains("Upvoted · 1")
+    let moon = read_page(sol, "/stories/42")
+    let root = rendered(moon, "/stories/42/comments", "", "", .{ parent: "0", comment: "Moonrise" })
+    let reply = rendered(follow(sol, root), "/stories/42/comments", "", "", .{ parent: "1", comment: "Midnight" })
+    let thread = follow(sol, reply)
+    assert thread.split("id=\"comment-1\"")[1].split("</article>")[0].contains("Midnight")
+    let bats = read_page(sol, "/stories/7")
+    let _ = follow(sol, .{ path: "/stories/7/comments", fields: reply.fields.clone() }, 422)
+    assert read_page(sol, "/stories/7") == bats && read_page(sol, "/stories/42") == thread
+    sol
+}
+
+priv fn after_restart(sol: VisitorJar) needs { http.App, std.r#test.Asserts } {
+    let first = read_page(sol, "/")
+    assert first.contains("href=\"/stories/42\"") && first.contains("Upvoted · 1")
+    assert read_page(sol, "/page/2").contains("href=\"/stories/7\"")
+    let thread = read_page(sol, "/stories/42")
+    assert thread.contains("2 comments") && thread.contains("Moonrise") && thread.count("Midnight") == 1
+    let ren = follow(sol, rendered(first, "/viewer", "actor", "33"))
+    assert ren.contains("Upvote · 1")
+    assert follow(sol, rendered(ren, "/stories/42/vote")).contains("Upvoted · 2")
+
+    let mira = new_jar()
+    let submit = read_page(mira, "/submit")
+    let bad = rendered(submit, "/stories", "", "", .{ title: "Bad", url: "javascript:alert(1)" })
+    let _ = follow(mira, bad, 422)
+    let form = rendered(submit, "/stories", "", "", .{ title: "Midnight edition <b>", url: "https://example.org" })
+    let _ = follow(sol, form, 403)
+    let duplicate = Submission { path: form.path.clone(), fields: "${form.fields}&title=second" }
+    let _ = follow(mira, duplicate, 422)
+    let published = follow(mira, form)
+    assert published.contains("Midnight edition &lt;b&gt;") && published.contains("Shared by Mira")
+    assert read_page(mira, "/stories/43").contains("Midnight edition")
+    let _ = read_page(sol, "/stories/43", 404)
+    let _ = read_page(sol, "/page/3", 404)
+    let _ = follow(mira, rendered(published, "/reset"))
+    let _ = read_page(mira, "/stories/43", 404)
+    let _ = follow(mira, form, 403)
+    assert read_page(sol, "/stories/42").contains("Upvoted · 2")
+    let _ = follow(sol, rendered(ren, "/reset"))
+    let clear = read_page(sol, "/stories/42")
+    assert clear.contains("Upvote · 0") && !clear.contains("Moonrise") && !clear.contains("Midnight")
+}
+
+@timeout(ms: 60_000)
+test "A07 raced forms, nested replies, restart, submissions and private board isolation" {
+    provide { std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vamp_mongodb.Native, BuildInfo } {
+        if std.sys.Env.var("VAMP_TEST_MONGO_PORT") is .None {
+            std.r#test.skip("use the disposable replica launcher in mongodb/replica")
+        }
+        let uri = nightwire_mongo.local_uri(std.sys.Env.var("VAMP_TEST_MONGO_PORT") ?? "")?
+        let database = "nightwire_http_${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
+        vamp_mongodb.initialize()
+        defer vamp_mongodb.shutdown()
+        let sol = provide { vamp_mongodb.Pooled(uri, database, 2), Application(.{}, story_endpoints()) } {
+            assert server_version(uri)?.starts_with("8.0.")
+            assert http.call(.Get, "/ready").status == 503
+            assert nightwire_mongo.prepare()? == 1 && nightwire_mongo.prepare()? == 0
+            assert http.call(.Get, "/ready").status == 200
+            assert !nightwire_mongo.verify()?
+            first_journey()
+        }
+        provide { vamp_mongodb.Pooled(uri, database, 1), Application(.{}, story_endpoints()) } {
+            assert nightwire_mongo.verify()?
+            after_restart(sol)
+            assert !nightwire_mongo.verify()?
+        }
+    }
+}

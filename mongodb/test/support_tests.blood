@@ -1,11 +1,5 @@
 namespace nightwire_mongo
 
-priv fn local_uri(text: str) -> str fails { vamp_mongodb.Error } {
-    let port = std.num.parse_u16(text) ?? fail vamp_mongodb.Error.Configuration
-    if port == 0 || text != "$port" { fail .Configuration }
-    "mongodb://127.0.0.1:$port/?directConnection=true&replicaSet=vamp_preflight&readConcernLevel=majority&w=majority&journal=true&retryWrites=false&serverSelectionTimeoutMS=5000&socketTimeoutMS=5000"
-}
-
 test "live fixtures accept a canonical loopback port only" {
     for invalid in ["", "0", "010", "65536", "127.0.0.1:9", "27017/?x=1"] {
         assert (try local_uri(invalid)) is .Err(.Configuration)

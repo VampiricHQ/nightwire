@@ -1,0 +1,20 @@
+Package {
+    name: "nightwire"
+    version: "0.0.1"
+    entry: "nightwire.main"
+    caps: [.Clock, .Fs, .Stdio, .Net, .Process, .Random, .Scheduler, .Env]
+    ffi: Ffi {
+        symbols: ["mongoc_client_new", "mongoc_client_destroy", "bson_new_from_json", "bson_destroy",
+                  "bson_malloc0", "bson_free", "mongoc_client_command_simple", "bson_as_relaxed_extended_json"]
+        common: Link { libs: ["mongoc2", "bson2"] }
+    }
+    deps: [
+        Dep { name: "nightwire_mongo", caps: [], allow_ffi: true },
+        Dep { name: "vamp_mongodb", caps: [], allow_ffi: true },
+        Dep { name: "vamp_web", caps: [] },
+        Dep { name: "vamp_server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "html", source: .Blood },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+    ]
+}

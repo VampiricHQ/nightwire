@@ -1,0 +1,45 @@
+namespace nightwire
+
+priv layer Application(config: AppConfig, endpoints: Vec<Endpoint>): http.App
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock } {
+    fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
+        router.add(.Get, "/assets/vamp.css", 1, .{})?
+        router.add(.Get, "/assets/{file}", 2, .{})?
+        router.add(.Get, "/up", 3, .{})?
+        let policy = http.RoutePolicy {}
+        if config.workers { policy.body_plan = .Worker {} }
+        router.add(.Get, "/ready", 4, policy)?
+        for i in 0..endpoints.len() {
+            let endpoint = endpoints[i]
+            let action = policy
+            if endpoint.method == .Post { action.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
+            router.add(endpoint.method, endpoint.pattern, (i + 5).to_u32(), action)?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let phase = vamp_web.enter([.RequestId, .Headers, .Errors, .BodyLimit], std.perf.now_ns(), req.body_bytes().len())
+        if phase.rejected is .Some(code) {
+            return vamp_server.finish_request(phase, .Ok(http.Response.status(code)))
+        }
+        let response = app_response(req, config, endpoints)
+        vamp_server.finish_request(phase, .Ok(move response))
+    }
+}
+
+priv fn app_response(req: http.Request, config: AppConfig, endpoints: [Endpoint]) -> http.Response
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock } {
+    if http.unmatched_response(req) is .Some(response) { return response }
+    let id = req.route_id.to_u64()
+    if id == 1 {
+        return http.Response.text(200, config.assets.stylesheet.clone()).with_header("Content-Type", "text/css; charset=utf-8")
+    }
+    if id == 2 { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
+    if id == 3 { return http.Response.empty(200) }
+    if id == 4 { return http.Response.empty(if nightwire_mongo.ready() ?? false { 200 } else { 503 }) }
+    if id < 5 || id - 5 >= endpoints.len() { return http.Response.status(404) }
+    stories_response(req, endpoints[id - 5].name)
+        .with_header("Cache-Control", "private, no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Frame-Options", "DENY")
+}

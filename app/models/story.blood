@@ -1,17 +1,5 @@
 namespace nightwire
 
-@derive(sql.Row)
-priv struct Story {
-    id: i64
-    title: str
-    url: str
-    author: str
-    author_id: i64
-    points: i64
-    replies: i64
-    voted: bool
-}
-
 priv fn visible_story(viewer: Viewer, id: i64, offset: i64 = 0) -> Option<Story>
     needs { sql.Db } fails { sql.Error } {
     if offset < 0 || id < 0 { return .None }
@@ -51,21 +39,6 @@ priv fn visible_story_count(viewer: Viewer) -> i64 needs { sql.Db } fails { sql.
 
 priv fn story_count(space: i64) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"SELECT count(*) FROM stories WHERE space = $space".scalar<i64>()?
-}
-
-priv fn link_host(url: str) -> Option<str> {
-    if url.len() > 1024 || url.contains(" ") || url.contains("\\") || url.contains("\n") || url.contains("\r") || url.contains("\t") {
-        return .None
-    }
-    let bare = url.strip_prefix("https://") ?? return .None
-    let host = bare.split("/")[0].split("?")[0].split("#")[0].clone()
-    if !host.contains(".") || host.starts_with(".") || host.ends_with(".") || host.contains("..") { return .None }
-    for i in 0..host.len() {
-        let b = host.byte(i)
-        if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' { return .None }
-    }
-    let _ = html.Url.parse(url) ?? return .None
-    .Some(host)
 }
 
 // The id is allocated while holding the write transaction that creates the story.

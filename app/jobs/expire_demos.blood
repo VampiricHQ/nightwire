@@ -1,24 +1,10 @@
 namespace nightwire
 
-priv const FIXTURE_SECONDS: i64 = 43200
-
-@derive(Copy, sql.Row)
-priv struct DemoCycle { slot: i64, generation: i64, deadline: i64 }
-
 @derive(Copy, sql.Row)
 priv struct SessionLimit { slot: i64, expires: i64 }
 
 priv fn demo_cycle(slot: i64) -> DemoCycle needs { sql.Db } fails { sql.Error } {
     sql"SELECT slot,generation,deadline FROM demo_cycles WHERE slot=$slot".query_opt<DemoCycle>()? ?? fail sql.Error.NotFound
-}
-
-priv fn cycle_caption(cycle: DemoCycle) -> html.Html {
-    let time = std.time.format_rfc3339(.{ ns: cycle.deadline * 1_000_000_000 })
-    let effect = if cycle.slot == 0 { "Removes shared links, votes, replies, blocks and reports." } else { "Restores the two original stories and removes your private links, votes and replies." }
-    html"""
-        <p class="reset-time">Next reset <time datetime="$time">$time</time> · generation ${cycle.generation}.
-          $effect</p>
-        """
 }
 
 // Allocate under the same write lock as the data change. Slot IDs may be reused

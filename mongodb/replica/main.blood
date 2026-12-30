@@ -39,7 +39,7 @@ priv fn loopback(text: str) -> u16 fails { std.sys.IoError } {
     port
 }
 
-priv fn test_replica(instance: str) -> u8
+priv fn use_replica(instance: str, mode: str) -> u8
     needs { Admin, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let port = loopback(docker(["port", instance.clone(), "27017/tcp"])?)?
     Admin.init()
@@ -49,30 +49,47 @@ priv fn test_replica(instance: str) -> u8
         std.sys.Clock.sleep(std.time.millis(250))
     } else { false }
     if !started { fail std.sys.io(.Invalid, "replica set initiation") }
-    let cmd = std.sys.command("blood")
-    cmd.cwd = ".."
-    cmd.args = ["test", "--frozen", "--engine", "native"]
-    cmd.stdout = .Inherit
-    cmd.stderr = .Inherit
-    cmd.timeout_ns = 120_000_000_000
+    if mode == "--demo" {
+        std.sys.Stdio.write_out_no_sigpipe("Disposable MongoDB target mongo:$port. Press Enter here to destroy it.\n")?
+        let input = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in_max(mut input, 1)?
+        return 0
+    }
     let env: Vec<str> = ["BLOOD_TEST_COHORT=0", "BLOOD_NO_VERDICT_CACHE=1", "VAMP_TEST_MONGO_PORT=$port"]
     for name in ["HOME", "PATH", "LD_LIBRARY_PATH", "LIBRARY_PATH", "LD_RUN_PATH", "TMPDIR", "XDG_CACHE_HOME"] {
         if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") }
     }
-    cmd.env = .Some(env)
     std.sys.Stdio.write_out("Testing disposable MongoDB 8.0 replica set at 127.0.0.1:$port\n")?
-    let result = std.sys.Process.run_status(cmd)?
-    if result.status is .Code { code } { return code }
-    1
+    for suite in ["model", "http"] {
+        if suite == "http" && mode != "--http" { break }
+        let cmd = std.sys.command("blood")
+        if suite == "model" {
+            cmd.cwd = ".."
+            cmd.args = ["test", "--frozen", "--engine", "native"]
+        } else {
+            cmd.cwd = "../.."
+            cmd.args = ["run", "mongodb/http/build/main.blood", "--", "--test"]
+        }
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        cmd.timeout_ns = 480_000_000_000
+        cmd.env = .Some(env.clone())
+        let result = std.sys.Process.run_status(cmd)?
+        if result.status != .Code(0) { return 1 }
+    }
+    0
 }
 
 pub fn main() -> u8 needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio }
     fails { std.sys.IoError } {
+    let args = std.os.args()
+    if !args.is_empty() && args != ["--http"] && args != ["--demo"] { return 2 }
+    let mode = if args.is_empty() { "" } else { args[0].clone() }
     let instance = docker(["run", "--rm", "-d", "--pull=never",
         "--tmpfs", "/data/db:rw,size=1024m", "--tmpfs", "/data/configdb:rw,size=256m",
         "-p", "127.0.0.1::27017", "mongo:8.0", "--wiredTigerCacheSizeGB", "0.25",
         "--replSet", "vamp_preflight"])?
-    let result = provide { Admin } { try test_replica(instance) }
+    let result = provide { Admin } { try use_replica(instance, mode) }
     let _ = docker(["stop", instance])?
     result?
 }

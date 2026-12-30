@@ -9,21 +9,6 @@ priv struct Visit {
     expires: i64
 }
 
-priv struct Viewer {
-    space: i64
-    member: i64
-    name: str
-    proof: str
-    shared: bool
-    playground: bool
-    cycle: DemoCycle
-}
-
-priv fn nonce() -> str needs { std.sys.Random } fails { sql.Error } {
-    let bytes = std.sys.Random.bytes(32) ?? fail sql.Error.Internal
-    std.enc.hex_str(bytes)
-}
-
 priv fn visit_for(token: str, now: i64) -> Option<Visit> needs { sql.Db } fails { sql.Error } {
     if token.len() != 64 { return .None }
     sql"SELECT id, proof, actor, shared, expires FROM visits WHERE token = $token AND expires > $now".query_opt<Visit>()?

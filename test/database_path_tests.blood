@@ -1,5 +1,12 @@
 namespace nightwire
 
+test "MongoDB targets cannot silently create SQLite files" {
+    for target in ["mongo:27017", "mongodb://127.0.0.1:27017", "mongodb+srv://example.invalid"] {
+        assert (try boot_options(["db", "prepare", "--database", target.clone()])) is .Err(_)
+        assert (try boot_options(["server", "--database", target.clone()])) is .Err(_)
+    }
+}
+
 test "database paths keep internal spaces and refuse accidental padding" {
     let options = boot_options(["db", "status", "--database", "tmp/team journal.sqlite3"])?
     assert options.database == "tmp/team journal.sqlite3"

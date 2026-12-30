@@ -1,0 +1,138 @@
+namespace nightwire
+
+priv fn identity(visit: nightwire_mongo.Visit) -> nightwire_mongo.Viewer {
+    .{ space: visit.space, member: visit.actor }
+}
+
+priv fn reader(visit: nightwire_mongo.Visit) -> Viewer needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    Viewer { space: visit.space, member: visit.actor, name: nightwire_mongo.member_name(visit.actor)?,
+        proof: visit.proof.clone(), shared: false, playground: false,
+        cycle: .{ slot: visit.space, generation: visit.generation, deadline: visit.deadline } }
+}
+
+priv fn view_page(req: http.Request, action: str, visit: nightwire_mongo.Visit) -> http.Response
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error, sql.Error } {
+    let v = reader(visit)?
+    if action == "submit" { return page(v, "Post a link", submit_form(v)) }
+    let id = if action == "story" { request_id(req)? } else { 0i64 }
+    let current = if action == "page" { request_id(req)? } else { 1i64 }
+    if current > visit.total { fail sql.Error.NotFound }
+    let link = nightwire_mongo.story_in_session(identity(visit), id, current - 1)? ?? fail sql.Error.NotFound
+    let story = Story { id: link.id, title: link.title, url: link.url, author: link.author,
+        author_id: link.author_id, points: link.points, replies: link.replies, voted: link.voted }
+    if action == "story" {
+        let comments: Vec<Comment> = []
+        for row in nightwire_mongo.visible_comments(identity(visit), id)? {
+            comments.push(.{ id: row.id, parent: row.parent, body: row.body.clone(), depth: row.depth,
+                author: nightwire_mongo.member_name(row.author)?, author_id: row.author })
+        }
+        return page(v, story.title, discussion(v, story, comments))
+    }
+    page(v, "Top stories", front_page(v, story, current, visit.total))
+}
+
+priv fn mutate(req: http.Request, action: str, token: str, visit: nightwire_mongo.Visit)
+    -> http.Response needs { vamp_mongodb.Session, std.sys.Random } fails { vamp_mongodb.Error, sql.Error } {
+    let fields = fields_for(req, action)?
+    if fields[0] != form_proof(reader(visit)?) {
+        return http.Response.text(403, "This form has expired. Refresh the page.")
+    }
+    let next = visit.clone()
+    if action == "viewer" {
+        let actor = vamp_web.positive_id(fields[1]) ?? fail sql.Error.Usage
+        if actor != 11 && actor != 22 && actor != 33 { fail sql.Error.Usage }
+        next.actor = actor
+        next.proof = nonce()?
+        nightwire_mongo.save(token, next)?
+        return go("/")
+    }
+    if action == "reset" {
+        let cleared = nightwire_mongo.reset(visit, nonce()?, visit.deadline)?
+        nightwire_mongo.save(token, cleared)?
+        return go("/")
+    }
+    if action == "playground" || action == "feedback" { fail sql.Error.Usage }
+    if action == "publish" {
+        let title = fields[1].trim()
+        let url = fields[2].trim()
+        if title.is_empty() || title.len() > 160 || link_host(url) is .None { fail sql.Error.Usage }
+        if visit.total >= 200 { fail sql.Error.Constraint }
+        next.total += 1
+        nightwire_mongo.save(token, next)?
+        let id = nightwire_mongo.publish(visit, title, url)?
+        return go("/stories/$id")
+    }
+    let id = request_id(req)?
+    let _ = nightwire_mongo.story_in_session(identity(visit), id)? ?? fail sql.Error.NotFound
+    nightwire_mongo.save(token, next)?
+    if action == "vote" {
+        nightwire_mongo.vote(identity(visit), id)?
+        return go("/stories/$id")
+    }
+    if action != "comment" { fail sql.Error.NotFound }
+    let parent = if fields[1] == "0" { 0i64 } else { vamp_web.positive_id(fields[1]) ?? fail sql.Error.Usage }
+    let body = fields[2].trim()
+    if body.is_empty() || body.len() > 1200 { fail sql.Error.Usage }
+    let comment = nightwire_mongo.comment_in_session(identity(visit), id, parent, body)?
+    go("/stories/$id#comment-$comment")
+}
+
+priv fn dispatch(req: http.Request, action: str)
+    -> http.Response needs { vamp_mongodb.Session, std.sys.Clock, std.sys.Random } fails { vamp_mongodb.Error, sql.Error } {
+    if action == "moderator" { return http.Response.status(404) }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let token = visitor_token(req)
+    let existing = nightwire_mongo.visit_for(token, now)?
+    if req.head.method == .Post {
+        let visit = existing ?? return http.Response.status(403)
+        if visit.deadline <= now { return http.Response.status(403) }
+        return mutate(req, action, token, visit)?
+    }
+    if existing is .Some(visit) {
+        if visit.deadline > now { return view_page(req, action, visit)? }
+        let fresh = nightwire_mongo.reset(visit, nonce()?, std.num.min(visit.expires, now + FIXTURE_SECONDS))?
+        nightwire_mongo.save(token, fresh)?
+        return view_page(req, action, fresh)?
+    }
+    let fresh = nonce()?
+    let visit = nightwire_mongo.create_visit(fresh, nonce()?, now, now + FIXTURE_SECONDS)?
+    view_page(req, action, visit)?.with_header("Set-Cookie", "nw=$fresh; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400")
+}
+
+priv fn transaction(req: http.Request, action: str) -> http.Response
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock }
+    fails { vamp_mongodb.Error, sql.Error } {
+    provide { vamp_mongodb.Checkout(true) } {
+        let response = dispatch(req, action)?
+        if response.status < 400 { vamp_mongodb.Session.commit()? }
+        response
+    }
+}
+
+priv fn stories_response(req: http.Request, action: str) -> http.Response
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock } {
+    // Only retry aborted writes. A failed commit is always UnknownCommit,
+    // never Write, and must never cause a second publication or reply.
+    for attempt in 0..4 {
+        try {
+            return transaction(req, action)?
+        } catch {
+            sql.Error.Usage => return http.Response.text(422, "Check the form fields and try again."),
+            sql.Error.NotFound => return http.Response.text(404, "This page is not on your board."),
+            sql.Error.Constraint => return http.Response.text(422, "The board or thread has reached its limit."),
+            vamp_mongodb.Error.InvalidKey => return http.Response.text(422, "Reply to a comment on this story."),
+            vamp_mongodb.Error.Write => {
+                if attempt < 3 { continue }
+                return http.Response.text(409, "Refresh and try again.")
+            },
+            vamp_mongodb.Error.UnknownCommit => return http.Response.text(503, "Result unknown. Reload to check the board."),
+            vamp_mongodb.Error.Configuration | vamp_mongodb.Error.Document | vamp_mongodb.Error.TooLarge |
+            vamp_mongodb.Error.Connection | vamp_mongodb.Error.Read | vamp_mongodb.Error.Busy |
+            vamp_mongodb.Error.Transaction => return http.Response.text(503, "Unable to load Nightwire."),
+            sql.Error.ForeignKeyViolation | sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection |
+            sql.Error.UniqueViolation | sql.Error.Transaction | sql.Error.Syntax { .. } | sql.Error.Decode |
+            sql.Error.Internal | sql.Error.MigrationMismatch { .. } => return http.Response.status(500),
+        }
+    }
+    http.Response.status(503)
+}

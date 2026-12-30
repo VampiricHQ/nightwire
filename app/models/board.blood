@@ -1,0 +1,62 @@
+namespace nightwire
+
+@derive(sql.Row)
+priv struct Story {
+    id: i64
+    title: str
+    url: str
+    author: str
+    author_id: i64
+    points: i64
+    replies: i64
+    voted: bool
+}
+
+priv fn link_host(url: str) -> Option<str> {
+    if url.len() > 1024 || url.contains(" ") || url.contains("\\") || url.contains("\n") || url.contains("\r") || url.contains("\t") {
+        return .None
+    }
+    let bare = url.strip_prefix("https://") ?? return .None
+    let host = bare.split("/")[0].split("?")[0].split("#")[0].clone()
+    if !host.contains(".") || host.starts_with(".") || host.ends_with(".") || host.contains("..") { return .None }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' { return .None }
+    }
+    let _ = html.Url.parse(url) ?? return .None
+    .Some(host)
+}
+
+@derive(sql.Row)
+priv struct Comment {
+    id: i64
+    parent: Option<i64>
+    author: str
+    author_id: i64
+    body: str
+    depth: i64
+}
+
+priv struct Viewer {
+    space: i64
+    member: i64
+    name: str
+    proof: str
+    shared: bool
+    playground: bool
+    cycle: DemoCycle
+}
+
+priv const FIXTURE_SECONDS: i64 = 43200
+
+@derive(Copy, sql.Row)
+priv struct DemoCycle { slot: i64, generation: i64, deadline: i64 }
+
+priv fn cycle_caption(cycle: DemoCycle) -> html.Html {
+    let time = std.time.format_rfc3339(.{ ns: cycle.deadline * 1_000_000_000 })
+    let effect = if cycle.slot == 0 { "Removes shared links, votes, replies, blocks and reports." } else { "Restores the two original stories and removes your private links, votes and replies." }
+    html"""
+        <p class="reset-time">Next reset <time datetime="$time">$time</time> · generation ${cycle.generation}.
+          $effect</p>
+        """
+}

@@ -14,6 +14,10 @@ priv struct BootOptions {
 @derive(Copy)
 priv struct Usage {}
 
+priv fn mongo_target(value: str) -> bool {
+    value.starts_with("mongo:") || value.starts_with("mongodb:") || value.starts_with("mongodb+srv:")
+}
+
 priv fn boot_options(args: [str], mysql: bool = false) -> BootOptions fails { Usage } {
     if args.is_empty() { fail Usage {} }
     let action: Action = if args[0] == "server" {
@@ -50,6 +54,7 @@ priv fn boot_options(args: [str], mysql: bool = false) -> BootOptions fails { Us
         i += 1
         if flag == "--database" && database.is_empty() {
             if mysql != value.starts_with("mysql:") { fail Usage {} }
+            if mongo_target(value) { fail Usage {} }
             if value.trim() != value || value.trim().is_empty() || value.starts_with("--") { fail Usage {} }
             if vamp_hemocortex.selected(value) { let _ = vamp_hemocortex.target(value) ?? fail Usage {} }
             database = value.clone()

@@ -1,22 +1,5 @@
 namespace nightwire
 
-priv fn visitor_token(req: http.Request) -> str {
-    let raw = req.header("Cookie") ?? return ""
-    for cookie in raw.split(";") {
-        let token = cookie.trim().strip_prefix("nw=") ?? continue
-        return token.clone()
-    }
-    ""
-}
-
-priv fn go(to: str) -> http.Response {
-    http.Response.empty(303).with_header("Location", to)
-}
-
-priv fn request_id(req: http.Request) -> i64 fails { sql.Error } {
-    vamp_web.positive_id(req.param(0) ?? "") ?? fail sql.Error.NotFound
-}
-
 priv fn view_page(req: http.Request, action: str, viewer: Viewer) -> http.Response
     needs { sql.Db } fails { sql.Error } {
     if action == "submit" { return page(viewer, "Post a link", submit_form(viewer)) }
@@ -30,24 +13,11 @@ priv fn view_page(req: http.Request, action: str, viewer: Viewer) -> http.Respon
     page(viewer, "Top stories", front_page(viewer, story, current, visible_story_count(viewer)?))
 }
 
-priv fn form_fields(req: http.Request, names: [str]) -> Vec<str> fails { sql.Error } {
-    let form = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail sql.Error.Usage
-    let pairs = http.parse_query_pairs(form) ?? fail sql.Error.Usage
-    vamp_web.checked_fields(pairs, names) ?? fail sql.Error.Usage
-}
-
 priv fn respond_to_form(req: http.Request, action: str, visit: Visit, now: i64, playground: bool)
     -> http.Response needs { sql.Db, std.sys.Random } fails { sql.Error } {
     if !playground && visit.shared == 1 && action != "playground" { return http.Response.status(403) }
     let v = resolve_viewer(visit, now, playground || visit.shared == 1)?
-    let fields = match action {
-        "publish" => form_fields(req, ["proof", "title", "url"])?,
-        "viewer" => form_fields(req, ["proof", "actor"])?,
-        "comment" => form_fields(req, ["proof", "parent", "body"])?,
-        "feedback" => form_fields(req, ["proof", "item", "choice"])?,
-        "playground" => form_fields(req, ["proof", "mode"])?,
-        _ => form_fields(req, ["proof"])?,
-    }
+    let fields = fields_for(req, action)?
     if fields[0] != form_proof(v) { return http.Response.text(403, "This form has expired. Refresh the page.") }
     if action == "viewer" {
         let actor = vamp_web.positive_id(fields[1]) ?? fail sql.Error.Usage

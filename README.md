@@ -1,6 +1,6 @@
 # Nightwire
 
-[MongoDB model and native replica tests](mongodb/README.md) run separately from the SQL server. See the [shared playground guide](PLAYGROUND.md) for moderation and limits.
+Try the [MongoDB 8.0 HTTP app](mongodb/README.md#run-the-private-http-app) with a disposable replica and the same private boards. The optional binary keeps MongoDB libraries out of normal builds. See the [shared playground guide](PLAYGROUND.md) for moderation and limits on the SQL app.
 
 A tiny newspaper for the night shift. Submit a link, vote it onto the front page and follow a conversation through nested replies. This server-rendered [Vampiric Web](https://github.com/maplepreneur/vampiric-web) app uses Blood 0.0.24. SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The same queries work with [Hemocortex](https://github.com/maplepreneur/hemocortex) embedded or over loopback.
 
@@ -85,7 +85,7 @@ Shared mode is a local experiment. Use fictional content only. The app limits a 
 
 ## Implementation
 
-- [Routes](config/routes.blood) map GET and POST requests to [stories](app/controllers/stories.blood). A random HttpOnly cookie identifies the visitor. POST requests require a form proof bound to the current board.
+- [Story routes](config/story_routes.blood), [form parsing](app/controllers/forms.blood) and [views](app/views/stories.blood) are shared by the [SQL controller](app/controllers/stories.blood) and the [MongoDB controller](mongodb/http/stories.blood). A random HttpOnly cookie identifies the visitor. POST requests require a form proof bound to the current board.
 - [Migrations](db/migrate/) define composite keys that keep stories, votes and parent comments on the same board. [Fixture v1](db/seeds.blood) gives every new board the same starting order.
 - [Models](app/models/) resolve the active identity on the server. A vote uses a unique database key. Changing character, switching mode or resetting invalidates earlier forms.
 - [Views](app/views/stories.blood) use typed HTML. The [stylesheet](public/assets/vamp.css) is plain CSS served through the framework’s built-in stylesheet route. Run `vamp assets build` after changes if using a fingerprint manifest.

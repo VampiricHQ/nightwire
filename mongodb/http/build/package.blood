@@ -1,0 +1,6 @@
+Package {
+    name: "mongo_build"
+    version: "0.0.1"
+    entry: "mongo_build.main"
+    caps: [.Fs, .Env, .Random, .Process]
+}

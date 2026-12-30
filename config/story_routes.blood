@@ -1,0 +1,26 @@
+namespace nightwire
+
+priv struct Endpoint {
+    method: http.Method
+    pattern: str
+    name: str
+    handler: str
+    editor: bool = false
+}
+
+priv fn story_endpoints() -> Vec<Endpoint> {
+    [
+        .{ method: .Get, pattern: "/", name: "front", handler: "stories.index" },
+        .{ method: .Get, pattern: "/page/{id}", name: "page", handler: "stories.index" },
+        .{ method: .Get, pattern: "/stories/{id}", name: "story", handler: "stories.show" },
+        .{ method: .Get, pattern: "/submit", name: "submit", handler: "stories.new" },
+        .{ method: .Post, pattern: "/stories", name: "publish", handler: "stories.create" },
+        .{ method: .Post, pattern: "/stories/{id}/vote", name: "vote", handler: "stories.vote" },
+        .{ method: .Post, pattern: "/stories/{id}/comments", name: "comment", handler: "stories.comment" },
+        .{ method: .Post, pattern: "/moderator", name: "moderator", handler: "moderate" },
+        .{ method: .Post, pattern: "/stories/{id}/feedback", name: "feedback", handler: "stories.feedback" },
+        .{ method: .Post, pattern: "/viewer", name: "viewer", handler: "stories.viewer" },
+        .{ method: .Post, pattern: "/playground", name: "playground", handler: "stories.playground" },
+        .{ method: .Post, pattern: "/reset", name: "reset", handler: "stories.reset" },
+    ]
+}

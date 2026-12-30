@@ -1,15 +1,5 @@
 namespace nightwire
 
-@derive(sql.Row)
-priv struct Comment {
-    id: i64
-    parent: Option<i64>
-    author: str
-    author_id: i64
-    body: str
-    depth: i64
-}
-
 priv fn visible_comments(viewer: Viewer, id: i64) -> Vec<Comment> needs { sql.Db } fails { sql.Error } {
     let actor = viewer.member
     let rows = sql"SELECT c.id, c.parent, m.name AS author, c.author AS author_id, c.body, c.depth FROM comments c
