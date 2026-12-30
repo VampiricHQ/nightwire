@@ -1,0 +1,92 @@
+namespace nightwire_bench_build
+
+// There is no benchmark switch in the regular package. Stage only source and
+// locked dependencies. Refuse to build when an integration point has moved.
+priv fn once(text: str, before: str, after: str) -> str fails { std.sys.IoError } {
+    if text.count(before) != 1 { fail std.sys.io(.Invalid, "Nightwire benchmark overlay mismatch") }
+    text.replace(before, after)
+}
+
+priv fn overlay(file: str, text: str) -> str fails { std.sys.IoError } {
+    if file == "main.blood" {
+        let run = once(text, "let options = try {", r#"if !args.is_empty() && args[0] == "bench-import" { return import_command(args)? }
+    let options = try {"#)?
+        let init = once(run, "let assets = vamp_server.load_assets", r#"if !trial_ready()? { return report(1, "a fresh benchmark import is required")? }
+    let assets = vamp_server.load_assets"#)?
+        return once(init, "let args = std.os.args()", r#"let args = std.os.args()
+    if !bench_command(args) { return report(2, "expected db prepare, bench-import or server")? }"#)?
+    }
+    if file == "config/workers.blood" {
+        return once(text, "app_action(req, config, table)", "bench_timed(req, config, table)")?
+    }
+    if file == "config/routes.blood" {
+        return once(text, "return moderate(req, config.moderator_digest, config.postgres)", "return http.Response.status(403)")?
+    }
+    if file == "app/controllers/stories.blood" {
+        let gated = once(text, "maintain_demos(now, postgres)?", r#"if !bench_action(action) { return http.Response.status(403) }"#)?
+        return once(gated, "let found = visit_for(token, now)?", r#"let found = visit_for(token, now)?
+    if found is .None { return http.Response.status(403) }"#)?
+    }
+    if file == "app/models/sandbox.blood" {
+        let scoped = once(text, "let space = if shared { -(now / 86_400 + 1) } else { visit.id }",
+            "let space = trial_space(visit, now, shared)?")?
+        return once(scoped, "demo_cycle(if shared { 0 } else { visit.id })?", "demo_cycle(space)?")?
+    }
+    text.clone()
+}
+
+priv fn copy_file(file: str, dest: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, 4_194_304)?
+    let source = data.to_str() ?? fail std.sys.io(.Invalid, file)
+    std.sys.Fs.make_dir_all(std.path.parent(dest) ?? fail std.sys.io(.Invalid, dest))?
+    std.sys.write_text(dest, overlay(file, source)?)?
+}
+
+priv fn stage(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in ["main.blood", "package.blood", "workspace.blood", "package.lock"] {
+        copy_file(name, "$dir/$name")?
+    }
+    for path in ["app/controllers", "app/models", "app/views", "app/jobs", "db", "db/migrate",
+                 "config", "config/environments", "vendor/vamp_web", "vendor/vamp_server",
+                 "shared", "clients/mysql", "lib/standalone", "benchmark/app"] {
+        for item in std.sys.Fs.list(path)? {
+            let name = item.name
+            if item.kind == .File && name.ends_with(".blood") {
+                let dest = if path == "benchmark/app" { "$dir/$name" } else { "$dir/$path/$name" }
+                copy_file("$path/$name", dest)?
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random }
+    fails { std.sys.IoError, std.os.Errno } {
+    let args = std.os.args()
+    let root = std.sys.Fs.resolve(".")?
+    let command = std.sys.command("blood")
+    if args == ["--test"] { command.args = ["test", "--frozen", "--engine", "native", "import_tests.blood"] }
+    else if args == ["--check"] { command.args = ["check", "--frozen"] }
+    else if args == ["--lint"] { command.args = ["lint", "--frozen"] }
+    else if args.is_empty() || args == ["--release"] {
+        command.args = ["build", "nightwire.main", "--frozen", "-o", "$root/tmp/bench_app"]
+        if !args.is_empty() { command.args.push("--release") }
+    } else { return 2 }
+    std.sys.Fs.make_dir_all("$root/tmp")?
+    let dir = "$root/tmp/bench-${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
+    std.sys.Fs.create_dir_mode(dir, 448)?
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    stage(dir)?
+    command.cwd = dir.clone()
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    command.timeout_ns = 420_000_000_000
+    if std.sys.Process.run_status(command)?.status != .Code(0) { return 1 }
+    0
+}
+
+test "a moved or duplicated worker call fails closed" {
+    assert (try overlay("config/workers.blood", "other()")) is .Err(_)
+    let call = "app_action(req, config, table)"
+    assert (try overlay("config/workers.blood", "$call $call")) is .Err(_)
+    assert overlay("config/workers.blood", call)? == "bench_timed(req, config, table)"
+}

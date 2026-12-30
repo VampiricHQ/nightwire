@@ -1,0 +1,6 @@
+Package {
+    name: "nightwire_bench_build"
+    version: "0.0.1"
+    entry: "nightwire_bench_build.main"
+    caps: [.Fs, .Env, .Random, .Process]
+}

@@ -1,0 +1,73 @@
+namespace nightwire
+
+// Benchmark build only. Attribute elapsed time to the outer public sql.Db
+// call, including driver work, transport and waits. Never emit SQL or values.
+priv layer TimedCalls(count: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64>): sql.Db
+    needs { sql.Db, std.sys.Clock } {
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        let start = std.sys.Clock.now()
+        defer {
+            let _ = elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+            let _ = count.fetch_add(1, .SeqCst)
+        }
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        let start = std.sys.Clock.now()
+        defer {
+            let _ = elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+            let _ = count.fetch_add(1, .SeqCst)
+        }
+        sql.Db.run_batch(tx, ops)?
+    }
+    fn exec_script(s: str) fails { sql.Error } {
+        let start = std.sys.Clock.now()
+        defer {
+            let _ = elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+            let _ = count.fetch_add(1, .SeqCst)
+        }
+        sql.Db.exec_script(s)?
+    }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        let start = std.sys.Clock.now()
+        defer {
+            let _ = elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+            let _ = count.fetch_add(1, .SeqCst)
+        }
+        sql.Db.begin(mode)?
+    }
+    fn commit(tx_id: u64) fails { sql.Error } {
+        let start = std.sys.Clock.now()
+        defer {
+            let _ = elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+            let _ = count.fetch_add(1, .SeqCst)
+        }
+        sql.Db.commit(tx_id)?
+    }
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        let start = std.sys.Clock.now()
+        defer {
+            let _ = elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+            let _ = count.fetch_add(1, .SeqCst)
+        }
+        sql.Db.rollback(tx_id)?
+    }
+    fn run_savepoint(tx_id: u64, op: sql.SavepointOp, seq: u64) fails { sql.Error } {
+        let start = std.sys.Clock.now()
+        defer {
+            let _ = elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+            let _ = count.fetch_add(1, .SeqCst)
+        }
+        sql.Db.run_savepoint(tx_id, op, seq)?
+    }
+    ..
+}
+
+priv fn bench_timed(req: http.Request, config: AppConfig, table: RouteTable) -> http.Response
+    needs { sql.Db, std.sys.Random, std.sys.Clock, vamp_web.Events } {
+    let count = std.sync.Atomic.new<u64>(0)
+    let elapsed = std.sync.Atomic.new<u64>(0)
+    let response = provide { TimedCalls(count, elapsed) } { app_action(req, config, table) }
+    response.with_header("X-Bench-Calls", "${count.load(.SeqCst)}")
+        .with_header("X-Bench-Ns", "${elapsed.load(.SeqCst)}")
+}
