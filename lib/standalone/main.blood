@@ -12,6 +12,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
         return 2
     }
     let port = std.num.parse_u16(args[1]) ?? return 2
-    provide { vamp_hemocortex.Open(args[0]) } { hc_server.serve(port)? }
+    let .Embedded(path) = vamp_hemocortex.target(args[0])? else { return 2 }
+    // The database loop must keep serving the writer while clients back off.
+    hc_server.serve_file(path, port)?
     0
 }

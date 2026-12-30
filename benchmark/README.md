@@ -13,9 +13,12 @@ set -eu
 umask 077
 mkdir -p tmp
 trial=$(mktemp -d "$PWD/tmp/bench-trial-XXXXXXXX")
-(cd ../vampiric.dev/benchmarks/database/harness && blood build database_benchmark.main --release --frozen -o "$trial/inputs")
-"$trial/inputs" --fixture nightwire quick > "$trial/nightwire-quick.csv"
-"$trial/inputs" --trace nightwire quick 1 1729 > "$trial/nightwire-quick.jsonl"
+(
+  cd ../vampiric.dev/benchmarks/database/harness
+  blood build database_benchmark.main --release --frozen -o "$trial/inputs"
+  "$trial/inputs" --fixture nightwire quick > "$trial/nightwire-quick.csv"
+  "$trial/inputs" --trace nightwire quick 1 1729 > "$trial/nightwire-quick.jsonl"
+)
 blood run benchmark/build/main.blood -- --release
 target="$trial/nightwire.hcx"
 tmp/bench_app db prepare --database "$target"
@@ -89,7 +92,7 @@ With 200,000 starting comments, sorting the whole table before applying `LIMIT` 
 To exercise a fresh embedded import and reopen using both fixture sizes, generate the quick inputs above, then run from the app root.
 
 ```sh
-"$trial/inputs" --fixture nightwire scored > "$trial/nightwire-scored.csv"
+(cd ../vampiric.dev/benchmarks/database/harness && "$trial/inputs" --fixture nightwire scored > "$trial/nightwire-scored.csv")
 NIGHTWIRE_BENCH_INPUTS="$trial" NIGHTWIRE_BENCH_SCORED="$trial/nightwire-scored.csv" \
   BLOOD_NO_VERDICT_CACHE=1 blood run benchmark/build/main.blood -- --test
 ```
