@@ -35,6 +35,8 @@ tmp/nightwire server --database hc://127.0.0.1:4949 --port 3101 --workers 2
 
 ## Verify a restart
 
+To rehearse recovery into a fresh directory, follow the [offline backup and restore guide](restore.md).
+
 Open [Nightwire](http://127.0.0.1:3101/) in a fresh browser profile for each mode. Switch to Sol, open the second story and vote for story 42. It should move above story 7 with one point. Add a comment and a nested reply. After restarting, check the order, score and reply in the same browser.
 
 For a restart, stop the app first, then its database server if present. Relaunch in reverse order with the same paths and browser cookie. Keep the closed journal with its entire `.head` directory. If a write loses its reply, check the saved state before retrying. These [recovery checks](https://github.com/maplepreneur/hemocortex/blob/387212a8cbf6cbb9de03fe8e026c143fd2f4fe69/spec/crash-evidence.md) do not establish hardware power-loss safety.
