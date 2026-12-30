@@ -2,7 +2,9 @@
 
 Hemocortex is experimental. SQLite remains the default. The [application checks](https://github.com/VampiricHQ/hemocortex/tree/387212a8cbf6cbb9de03fe8e026c143fd2f4fe69/bench/journeys) used [Nightwire `089b56a`](https://github.com/VampiricHQ/nightwire/tree/089b56ab8c0f8ffd3c5682e686ff9efc2459da26). This guide is a later documentation-only change. To reproduce the checks in a fresh clone, run `git checkout --detach 089b56ab8c0f8ffd3c5682e686ff9efc2459da26`.
 
-The [lockfile](../package.lock) pins [adapter with migrated package URLs (`50d2324`)](https://github.com/VampiricHQ/vamp_hemocortex/tree/50d2324d6a7a6f2a67cbb8e33745d55f8d74bd83) and [engine `860d7cd`](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab). Both the embedded app and the [bundled server](../lib/standalone/package.blood) use that engine.
+That release checkout uses [adapter `80f44d0`](https://github.com/VampiricHQ/vamp_hemocortex/tree/80f44d0c6e953e8eaf6f032cc5328f6141d9adb7) and [engine `860d7cd`](https://github.com/VampiricHQ/hemocortex/tree/860d7cdb43cec4db24e9a4a384fb1182da647bab).
+
+The current [development lockfile](../package.lock) pins [adapter `140121b`](https://github.com/VampiricHQ/vamp_hemocortex/tree/140121bbd1ef667fa0e21f6da6fe627b0b3d103d) and [engine `e68344c`](https://github.com/VampiricHQ/hemocortex/tree/e68344cb275d5faeff741c2b19ef74a5cbe32e75). The embedded app and [bundled server](../lib/standalone/package.blood) use the same incremental index and foreign key checks during batch inserts and replay. The adapter can wait up to 120 ms in total requested delays when an immediate writer is busy before starting. It never replays an application write or commit.
 
 ## Embedded
 
