@@ -1,0 +1,66 @@
+namespace nightwire
+
+// Replay real forms with two visitor cookies and a fixed demo clock.
+// On the second open the same visitor sees exactly one committed result.
+// The existing fixture also verifies the stored rows and private reset.
+priv fn tutorial_step(previous: Option<VisitorJar>) -> VisitorJar
+    needs { http.App, sql.Db, std.sys.Clock, std.sys.Clock.TestControl, std.r#test.Asserts }
+    fails { sql.Error } {
+    let elapsed = if previous is .Some { 8i64 } else { 0i64 }
+    std.sys.Clock.TestControl.advance(std.time.Duration { ns: (EPOCH + elapsed) * 1_000_000_000 })
+    if previous is .Some(visitor) {
+        let _ = observe_restart(visitor)?
+        return visitor.clone()
+    }
+    let viewer = new_jar()
+    let other = new_jar()
+    assert viewer.cookie != other.cookie
+    drive_fixture(viewer, other)?
+    viewer
+}
+
+test "D05 the single vote survives an embedded restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("embedded.hcx")?
+        let reader: Option<VisitorJar> = .None
+        for expected in [migrations().len(), 0] {
+            assert database_action(.Prepare, path)?.applied == expected
+            provide { std.sys.Clock.Test, vamp_hemocortex.Open(path), Application(.{}, app_routes(false)) } {
+                reader = .Some(tutorial_step(reader)?)
+            }
+        }
+    }
+}
+
+@timeout(ms: 300_000)
+test "D05 the single vote survives restarting the standalone server" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let exe = dir.join("demo_db")?
+        let build = std.sys.command("blood")
+        build.args = ["build", "demo_db.main", "--frozen", "--slot", "nightwire-tutorial", "-o", exe.clone()]
+        build.timeout_ns = 180_000_000_000
+        let result = std.sys.Process.run_status(build)?
+        std.r#test.assert_eq("build the tutorial database server", result.status, .Code(0))
+        let path = dir.join("standalone.hcx")?
+        let reader: Option<VisitorJar> = .None
+        for expected in [migrations().len(), 0] {
+            let cmd = std.sys.command(exe)
+            cmd.args = [path.clone(), "0"]
+            let db = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+            defer db.abort()
+            let target = server_endpoint(mut db)?
+            assert database_action(.Prepare, target)?.applied == expected
+            provide { std.sys.Clock.Test, vamp_hemocortex.Open(target), Application(.{}, app_routes(false)) } {
+                reader = .Some(tutorial_step(reader)?)
+            }
+            std.sys.Process.kill(db.pid().to_u64(), std.os.SIGTERM)?
+            assert db.wait_within(5_000_000_000)? == .Some(.Code(0))
+        }
+    }
+}

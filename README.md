@@ -35,18 +35,23 @@ tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
 
 See the [Hemocortex 0.0.1 guide](docs/hemocortex-0.0.1.md) for pinned revisions and restart checks.
 
-Use the native app built above. Stop the SQLite app before reusing its port. For embedded mode, start with a fresh file. Both workers share one store.
+From a fresh Nightwire checkout, fetch the locked dependencies, build the app and prepare an embedded journal. Both workers share one store.
 
 ```sh
-tmp/nightwire db prepare --database tmp/board.hcx
-tmp/nightwire server --database tmp/board.hcx --port 3000 --workers 2
+blood pkg fetch
+mkdir -p tmp
+blood build nightwire.main --frozen --release -o tmp/nightwire
+tmp/nightwire db prepare --database tmp/demo.hcx
+tmp/nightwire server --database tmp/demo.hcx --port 13101 --workers 2
 ```
 
-For standalone mode, run the pinned server in a separate terminal. Use a trusted machine. The database listens on loopback without authentication.
+Open [Nightwire](http://127.0.0.1:13101/). Switch to Sol. Open page two in two tabs, vote for the Moon story in both and revisit the front page. The story moves to first place with one vote. Stop the app with Ctrl+C, repeat the server command and reload in the same browser. Check the vote is still there.
+
+Stop the app before switching modes. For standalone mode, run the pinned server in a separate terminal. Use a trusted machine. The database listens on loopback without authentication.
 
 ```sh
 mkdir -p tmp
-blood build demo_db.main --release -o tmp/demo_db
+blood build demo_db.main --frozen --release -o tmp/demo_db
 tmp/demo_db tmp/remote.hcx 4949
 ```
 
@@ -54,8 +59,10 @@ After the server prints `READY`, point the app at its port.
 
 ```sh
 tmp/nightwire db prepare --database hc://127.0.0.1:4949
-tmp/nightwire server --database hc://127.0.0.1:4949 --port 3000 --workers 2
+tmp/nightwire server --database hc://127.0.0.1:4949 --port 13101 --workers 2
 ```
+
+Repeat the vote in a fresh browser profile. Stop the app, then the database. Start them again in reverse order on the same ports and files. Reload in that second profile. The [tutorial tests](test/tutorial_tests.blood) replay both restarts with rendered forms and check the vote rows. Run `blood test --frozen --engine native test/tutorial_tests.blood`. Follow the request through the [controller](app/controllers/stories.blood), [vote model](app/models/vote.blood) and [forum migration](db/migrate/002_forum.blood).
 
 Stop the current owner before switching an existing Hemocortex journal between modes. Keep its entire `.head` directory with it. Legacy journals keep their `.head` file. The [standalone test](test/standalone_tests.blood) checks the ranking after a server restart. Jobs and task runners still use SQLite.
 
