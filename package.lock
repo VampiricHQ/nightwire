@@ -13,7 +13,7 @@ Lock {
       name: "hc_client"
       url: "https://github.com/VampiricHQ/hemocortex.git"
       version: "0.0.1"
-      commit: "e68344cb275d5faeff741c2b19ef74a5cbe32e75"
+      commit: "17437aef3e80d4a6dae3296966b1d8513d4c45b0"
       hash: "blake3:4028ed0d22456fbe714cfd60d333da929b97e3ba5d0803faeaa2c23dd310ed95"
       path: "client"
       deps: ["sql"]
@@ -23,7 +23,7 @@ Lock {
       name: "hc_server"
       url: "https://github.com/VampiricHQ/hemocortex.git"
       version: "0.0.1"
-      commit: "e68344cb275d5faeff741c2b19ef74a5cbe32e75"
+      commit: "17437aef3e80d4a6dae3296966b1d8513d4c45b0"
       hash: "blake3:f63a8e718971f4c46c9f5cc37371aa57dd7acc5bf1278c150b53b6fb2b91e521"
       path: "server"
       deps: ["hc_client", "hemocortex", "sql"]
@@ -33,8 +33,8 @@ Lock {
       name: "hemocortex"
       url: "https://github.com/VampiricHQ/hemocortex.git"
       version: "0.0.1"
-      commit: "e68344cb275d5faeff741c2b19ef74a5cbe32e75"
-      hash: "blake3:ffc86b8a201750bae5a8815414406f4c816a317ca71445920d16f250bdd47bc3"
+      commit: "17437aef3e80d4a6dae3296966b1d8513d4c45b0"
+      hash: "blake3:b93a44abe3c89bc800a6069ccafe49d77cf41f544838bfe768ce0e12c496ea9a"
       path: "engine"
       deps: ["sql"]
       caps: [.Clock, .Fs]
@@ -151,8 +151,8 @@ Lock {
       name: "vamp_hemocortex"
       url: "https://github.com/VampiricHQ/vamp_hemocortex.git"
       version: "0.0.1"
-      commit: "140121bbd1ef667fa0e21f6da6fe627b0b3d103d"
-      hash: "blake3:5c28221c2490eb54fd585990e1e31ec44e3320a3eaefb0b9b3e6c7b5b572ca01"
+      commit: "32d8d1eeb2f31a03eb026b9b77879ca51628fbb0"
+      hash: "blake3:4de07fb429e30a48084db850530ed2906226989c029cb9ab66206d514b717c2a"
       deps: ["hc_client", "hemocortex", "sql"]
       caps: [.Clock, .Fs, .Net]
     }
