@@ -1,0 +1,43 @@
+namespace nightwire_mongo
+
+priv fn local_uri(text: str) -> str fails { vamp_mongodb.Error } {
+    let port = std.num.parse_u16(text) ?? fail vamp_mongodb.Error.Configuration
+    if port == 0 || text != "$port" { fail .Configuration }
+    "mongodb://127.0.0.1:$port/?directConnection=true&replicaSet=vamp_preflight&readConcernLevel=majority&w=majority&journal=true&retryWrites=false&serverSelectionTimeoutMS=5000&socketTimeoutMS=5000"
+}
+
+test "live fixtures accept a canonical loopback port only" {
+    for invalid in ["", "0", "010", "65536", "127.0.0.1:9", "27017/?x=1"] {
+        assert (try local_uri(invalid)) is .Err(.Configuration)
+    }
+    assert local_uri("12345")?.starts_with("mongodb://127.0.0.1:12345/")
+}
+
+priv fn inspect_replica() needs { vamp_mongodb.Session, std.r#test.Asserts } fails { vamp_mongodb.Error } {
+    let info = vamp_mongodb.Session.info()?
+    assert info.replica == "vamp_preflight" && info.hosts == ["127.0.0.1:27017"]
+    assert info.primary == info.hosts[0] && info.wire_version == 25
+    assert info.majority && info.journal && !info.retry_writes && info.read_level == "majority"
+}
+
+@timeout(ms: 60_000)
+test "native nightwire model on a disposable MongoDB replica" {
+    provide { std.sys.SystemEnv, std.sys.Random.Live, std.sys.Clock.Live, std.tasks.PoolTasks, vamp_mongodb.Native } {
+        if std.sys.Env.var("VAMP_TEST_MONGO_PORT") is .None {
+            std.r#test.skip("use the disposable replica launcher in mongodb/replica")
+        }
+        let uri = local_uri(std.sys.Env.var("VAMP_TEST_MONGO_PORT") ?? "")?
+        let database = "nightwire_${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
+        vamp_mongodb.initialize()
+        defer vamp_mongodb.shutdown()
+        provide { vamp_mongodb.Pooled(uri, database, 2) } {
+            provide { vamp_mongodb.Checkout(false) } {
+                inspect_replica()?
+                install_indexes()?
+                install_indexes()?
+            }
+            exercise()?
+        }
+        provide { vamp_mongodb.Pooled(uri, database, 1) } { after_reopen()? }
+    }
+}

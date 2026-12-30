@@ -1,0 +1,26 @@
+namespace nightwire_mongo
+
+// Only application-owned queries reach the driver. Encode all string values
+// through std.json, and keep member and sandbox identifiers numeric.
+priv fn json(source: str) -> std.json.Value fails { vamp_mongodb.Error } {
+    std.json.decode<std.json.Value>(source) ?? fail vamp_mongodb.Error.Document
+}
+
+priv fn value<T: std.Json>(record: T) -> std.json.Value fails { vamp_mongodb.Error } {
+    json(std.json.encode(record))?
+}
+
+priv fn record<T: std.Json>(collection: str, key: str) -> Option<T>
+    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let text = vamp_mongodb.Session.get(collection, key)? ?? return .None
+    .Some(std.json.decode<T>(text) ?? fail vamp_mongodb.Error.Document)
+}
+
+priv fn rows<T: std.Json>(collection: str, filter: std.json.Value, order: [vamp_mongodb.Order], skip: u64, limit: u64)
+    -> Vec<T> needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let results = Vec.new<T>()
+    for text in vamp_mongodb.Session.find(collection, filter, order, skip, limit)? {
+        results.push(std.json.decode<T>(text) ?? fail vamp_mongodb.Error.Document)
+    }
+    results
+}

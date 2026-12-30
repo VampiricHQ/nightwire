@@ -1,0 +1,14 @@
+namespace nightwire_mongo
+
+priv fn rank() -> Vec<vamp_mongodb.Order> {
+    [.{field: "points", descending: true}, .{field: "id"}]
+}
+
+pub fn install_indexes() needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    vamp_mongodb.Session.index("stories", "story", [.{field: "space"}, .{field: "id"}], true)?
+    vamp_mongodb.Session.index("stories", "ranking", [.{field: "space"}, .{field: "points", descending: true}, .{field: "id"}], false)?
+    vamp_mongodb.Session.index("votes", "member_story", [.{field: "space"}, .{field: "story"}, .{field: "member"}], true)?
+    vamp_mongodb.Session.index("comments", "comment", [.{field: "space"}, .{field: "id"}], true)?
+    vamp_mongodb.Session.index("comments", "replies", [.{field: "space"}, .{field: "story"}, .{field: "id"}], false)?
+    vamp_mongodb.Session.index("events", "vote_event", [.{field: "space"}, .{field: "story"}, .{field: "member"}], true)?
+}

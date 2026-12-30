@@ -1,0 +1,62 @@
+namespace nightwire_mongo
+
+priv fn action(key: str, second: i64) -> Vote {
+    Vote { key: key.clone(), second, space: 1, story: 42, member: 22 }
+}
+
+test "a vote binds the complete request and the space-scoped business key" {
+    let vote = action("Vote", 1)
+    assert business_key(vote) == "1:42:22"
+    let receipt = Receipt { request: vote, changed: true }
+    assert replay(receipt, action("Vote", 1))?
+    assert (try replay(receipt, action("Vote", 2))) is .Err(.InvalidKey)
+}
+
+priv fn exercise() needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.r#test.Asserts } fails { vamp_mongodb.Error } {
+    seed_board(1)?
+    seed_board(2)?
+    let sol = Viewer { space: 1, member: 22 }
+    let ren = Viewer { space: 1, member: 33 }
+    let first = visible_story(sol, 0, 0)? ?? fail vamp_mongodb.Error.Read
+    let next = visible_story(sol, 0, 1)? ?? fail vamp_mongodb.Error.Read
+    assert first.id == 7 && first.author == "Ren" && first.points == 0 && !first.voted
+    assert next.id == 42 && next.author == "Mira" && next.points == 0 && !next.voted
+    assert visible_story(ren, 7)? == .Some(first)
+    assert visible_story(sol, 42)? == .Some(next.clone())
+    assert visible_story(sol, 999)? is .None
+    let vote = action("Vote", 1)
+    provide { vamp_mongodb.Checkout(true) } {
+        assert apply_vote(vote)?
+        vamp_mongodb.Session.rollback()?
+    }
+    assert visible_story(sol, 42)? == .Some(next.clone())
+    assert cast_vote(vote)?
+    assert cast_vote(vote)?
+    assert !cast_vote(action("SecondVote", 2))?
+    assert (try cast_vote(action("Vote", 3))) is .Err(.InvalidKey)
+    let other = Viewer { space: 2, member: 22 }
+    assert visible_story(other, 42)? == .Some(next)
+    assert leave_comment(ren, 42, 0, "Excellent <map>")? == 1
+    assert leave_comment(sol, 42, 1, "I agree")? == 2
+    assert (try leave_comment(sol, 7, 1, "Cross-story")) is .Err(.InvalidKey)
+    assert (try leave_comment(other, 42, 1, "Cross-space")) is .Err(.InvalidKey)
+}
+
+priv fn after_reopen() needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.r#test.Asserts } fails { vamp_mongodb.Error } {
+    let sol = Viewer { space: 1, member: 22 }
+    let first = visible_story(sol, 0)? ?? fail vamp_mongodb.Error.Read
+    let next = visible_story(sol, 0, 1)? ?? fail vamp_mongodb.Error.Read
+    assert first.id == 42 && first.points == 1 && first.replies == 2 && first.voted
+    assert next.id == 7 && next.points == 0 && next.replies == 0 && !next.voted
+    let mira = visible_story(.{space: 1, member: 11}, 42)? ?? fail vamp_mongodb.Error.Read
+    assert !mira.voted && mira.points == 1
+    provide { vamp_mongodb.Checkout(false) } {
+        let all = json("{}")?
+        for (name, count) in [("events", 1u64), ("votes", 1u64), ("receipts", 2u64)] {
+            assert vamp_mongodb.Session.find(name, all, [.{field: "story"}], 0, 10)?.len() == count
+        }
+        let comments = visible_comments(sol, 42)?
+        assert comments.len() == 2 && comments[0].body == "Excellent <map>" && comments[1].depth == 1
+        assert visible_comments(.{space: 2, member: 22}, 42)?.is_empty()
+    }
+}
