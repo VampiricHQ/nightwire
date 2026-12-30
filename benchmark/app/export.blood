@@ -1,0 +1,97 @@
+namespace nightwire
+
+@derive(sql.Row)
+priv struct SavedActor { id: i64, name: str, age_years: i64 }
+
+@derive(sql.Row)
+priv struct SavedComment {
+    id: i64, story: i64, parent: Option<i64>, author: i64, body: str, depth: i64,
+}
+
+@derive(Copy, sql.Row)
+priv struct SavedVote { member: i64, story: i64 }
+
+// Only after the driver has stopped the app. Select every stored row, even
+// when a field is inconsistent with the input. Never reconstruct scores from
+// votes or fill in a missing reply from a fixture.
+priv fn saved_rows() -> std.bytes.Bytes needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if !trial_ready()? || sql"SELECT COUNT(*) FROM spaces".scalar<i64>()? != 1 ||
+        sql"SELECT COUNT(*) FROM spaces WHERE id=$TRIAL_BOARD".scalar<i64>()? != 1 ||
+        sql"SELECT COUNT(*) FROM stories WHERE space<>$TRIAL_BOARD".scalar<i64>()? != 0 ||
+        sql"SELECT COUNT(*) FROM comments WHERE space<>$TRIAL_BOARD".scalar<i64>()? != 0 ||
+        sql"SELECT COUNT(*) FROM votes WHERE space<>$TRIAL_BOARD".scalar<i64>()? != 0 { fail .Usage }
+    let out = std.bytes.Bytes.new()
+    let offset = 0i64
+    loop {
+        let rows = sql"SELECT id,name,age_years FROM members ORDER BY id LIMIT 4096 OFFSET $offset".query_as<SavedActor>()?
+        for row in rows {
+            emit_row(mut out, LogicalRow { entity: "member", id: row.id, value: row.name.clone(), detail: "${row.age_years}" })
+        }
+        if rows.len() < 4096 { break }
+        offset += 4096
+    }
+    offset = 0
+    loop {
+        let rows = sql"SELECT id,title,url,author,points FROM stories ORDER BY id LIMIT 4096 OFFSET $offset".query_as<TrialStory>()?
+        for row in rows {
+            emit_row(mut out, LogicalRow { entity: "story", id: row.id, actor: row.author, value: row.title.clone(),
+                                           detail: row.url.clone(), points: row.points })
+        }
+        if rows.len() < 4096 { break }
+        offset += 4096
+    }
+    offset = 0
+    loop {
+        let rows = sql"SELECT id,story,parent,author,body,depth FROM comments ORDER BY id LIMIT 4096 OFFSET $offset".query_as<SavedComment>()?
+        for row in rows {
+            let parent = row.parent ?? 0i64
+            emit_row(mut out, LogicalRow { entity: "comment", id: row.id, actor: row.author, target: row.story,
+                                           value: row.body.clone(), detail: "$parent", depth: row.depth })
+        }
+        if rows.len() < 4096 { break }
+        offset += 4096
+    }
+    offset = 0
+    loop {
+        let rows = sql"SELECT member,story FROM votes ORDER BY story,member LIMIT 4096 OFFSET $offset".query_as<SavedVote>()?
+        for row in rows {
+            emit_row(mut out, LogicalRow { entity: "vote", actor: row.member, target: row.story, value: "up" })
+        }
+        if rows.len() < 4096 { break }
+        offset += 4096
+    }
+    move out
+}
+
+priv fn export_rows(postgres: bool = false) needs { sql.Db, std.sys.Stdio, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+    let data = sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> std.bytes.Bytes {
+        provide { sql.InTx(tx.id()) } {
+            if postgres { let _ = sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ".exec()? }
+            saved_rows()?
+        }
+    })?
+    std.sys.Stdio.write_out_no_sigpipe(data.view_of())?
+}
+
+priv fn export_command(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if args.len() != 3 || args[1] != "--database" ||
+        (try boot_options(["db","prepare","--database",args[2].clone()])) is .Err(_) {
+        return report(2, "usage: bench-export --database TARGET")?
+    }
+    let path = args[2]
+    try {
+        if path.starts_with("pg:") {
+            let pool = pg_config(path)?
+            provide { sql.pg.Open(pool) } { export_rows(true)? }
+        } else if vamp_hemocortex.selected(path) {
+            provide { vamp_hemocortex.Open(path) } { export_rows()? }
+        } else {
+            provide { sql.sqlite.Open(path, .{}) } { export_rows()? }
+        }
+        0
+    } catch {
+        _ => report(1, "benchmark export failed")?,
+    }
+}

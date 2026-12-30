@@ -1,0 +1,16 @@
+namespace nightwire
+
+// Only logical application data crosses the boundary. Sessions, proof tokens,
+// database identities, clocks and internal allocation records stay private.
+@derive(std.Json)
+priv struct LogicalRow {
+    entity: str,
+    id: i64 = 0, actor: i64 = 0, target: i64 = 0,
+    value: str, detail: str = "",
+    points: i64 = 0, depth: i64 = 0,
+}
+
+priv fn emit_row(mut out: std.bytes.Bytes, row: LogicalRow) {
+    out.push_str(std.json.encode(row))
+    out.push_str("\n")
+}

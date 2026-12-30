@@ -1,0 +1,13 @@
+namespace nightwire
+
+test "reopened MongoDB documents retain vote identity, nested parent and isolation" {
+    let vote = nightwire_mongo.Vote { key: "vote-42-11", second: 0, space: TRIAL, story: 42, member: 11 }
+    let row = project("votes", std.json.encode(vote))?
+    assert row.actor == 11 && row.target == 42 && row.value == "up"
+    let reply = nightwire_mongo.Comment { id: 801, story: 42, parent: .Some(7), depth: 1,
+        author: 11, space: TRIAL, body: "A nested reply" }
+    let saved = project("comments", std.json.encode(reply))?
+    assert saved.id == 801 && saved.depth == 1 && saved.detail == "7" && saved.target == 42
+    reply.space += 1
+    assert (try project("comments", std.json.encode(reply))) is .Err(.Document)
+}

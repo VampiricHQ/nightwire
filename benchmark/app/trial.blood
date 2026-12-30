@@ -10,7 +10,8 @@ priv fn bench_command(args: [str]) -> bool {
         for arg in args { if arg == "--editor" { return false } }
         return true
     }
-    args[0] == "bench-import" || (args.len() >= 2 && args[0] == "db" && args[1] == "prepare")
+    args[0] == "bench-import" || args[0] == "bench-export" ||
+        (args.len() >= 2 && args[0] == "db" && args[1] == "prepare")
 }
 
 priv fn bench_action(name: str) -> bool {
@@ -35,7 +36,12 @@ priv fn begin_trial(expires: i64) needs { sql.Db } fails { sql.Error } {
        sql"SELECT COUNT(*) FROM visits".scalar<i64>()? != 0 ||
        sql"SELECT COUNT(*) FROM spaces".scalar<i64>()? != 0 ||
        sql"SELECT COUNT(*) FROM demo_cycles".scalar<i64>()? != 0 { fail .Usage }
-    // Keep the fixture age and timestamp data unavailable in public demo DDL.
+    if sql.Db.dialect() != .Mysql { install_trial_fields()? }
+    let _ = sql"INSERT INTO spaces(id,expires) VALUES ($TRIAL_BOARD,$expires)".exec()?
+}
+
+// MySQL trial fields are installed during db prepare to avoid implicit commits.
+priv fn install_trial_fields() needs { sql.Db } fails { sql.Error } {
     let _ = sql"ALTER TABLE members ADD COLUMN age_years BIGINT".exec()?
     let _ = sql"ALTER TABLE members ADD COLUMN created_s BIGINT".exec()?
     let _ = sql"ALTER TABLE stories ADD COLUMN created_s BIGINT".exec()?
@@ -43,16 +49,12 @@ priv fn begin_trial(expires: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"CREATE INDEX trial_rank ON stories(space, points, id)".exec()?
     let _ = sql"ALTER TABLE comments ADD COLUMN created_s BIGINT".exec()?
     let _ = sql"CREATE TABLE trial_writer (space BIGINT PRIMARY KEY, last_comment BIGINT NOT NULL)".exec()?
-    let _ = sql"INSERT INTO spaces(id,expires) VALUES ($TRIAL_BOARD,$expires)".exec()?
 }
 
 priv fn finish_trial(expires: i64, last: i64) needs { sql.Db } fails { sql.Error } {
     let _ = sql"INSERT INTO trial_writer(space,last_comment) VALUES ($TRIAL_BOARD,$last)".exec()?
     install_cycle(TRIAL_BOARD, expires)?
 }
-
-@derive(std.Json)
-priv struct Lane { actor: i64, lane: i64, cookie: str }
 
 priv fn provision(first: i64, last: i64, expires: i64) -> Vec<Lane>
     needs { sql.Db, std.sys.Random } fails { sql.Error } {

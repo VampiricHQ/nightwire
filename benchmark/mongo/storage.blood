@@ -1,0 +1,125 @@
+namespace nightwire
+
+// Store the normal Nightwire documents and retain the fixture-only fields.
+// All browser sessions share one isolated trial board in a separate database.
+priv const TRIAL: i64 = 1_000_000_000
+
+@derive(std.Json)
+priv struct ActorDoc { id: i64, name: str, age: i64, created_s: i64 }
+
+@derive(std.Json)
+priv struct StoryDoc {
+    space: i64 = TRIAL, id: i64, author: i64, title: str, url: str, created_s: i64, points: i64 = 0, replies: i64 = 4,
+}
+
+@derive(std.Json)
+priv struct RootDoc {
+    space: i64 = TRIAL, id: i64, story: i64, parent: Option<i64> = .None, author: i64, body: str,
+    depth: i64 = 0, created_s: i64,
+}
+
+priv fn document<T: std.Json>(doc: T) -> std.json.Value fails { vamp_mongodb.Error } {
+    std.json.decode<std.json.Value>(std.json.encode(doc)) ?? fail vamp_mongodb.Error.Document
+}
+
+priv fn load_record(line: str) needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let (row, created_s) = fixture_row(line) ?? fail vamp_mongodb.Error.Document
+    let id = row.id
+    if row.entity == "member" {
+        let age = integer(row.detail) ?? fail vamp_mongodb.Error.Document
+        let doc = ActorDoc { id, name: row.value.clone(), age, created_s }
+        vamp_mongodb.Session.put("members", "$id", document(doc)?)?
+    } else if row.entity == "story" {
+        let doc = StoryDoc { id, author: row.actor, title: row.value.clone(), url: row.detail.clone(), created_s }
+        vamp_mongodb.Session.insert("stories", "$TRIAL:$id", document(doc)?)?
+    } else if row.entity == "comment" && row.detail == "0" {
+        let doc = RootDoc { id, story: row.target, author: row.actor, body: row.value.clone(), created_s }
+        vamp_mongodb.Session.insert("comments", "$TRIAL:$id", document(doc)?)?
+    } else { fail .Document }
+}
+
+priv fn trial_ready() -> bool needs { vamp_mongodb.Clients, vamp_mongodb.Native } fails { vamp_mongodb.Error } {
+    if !nightwire_mongo.ready()? { return false }
+    provide { vamp_mongodb.Checkout(false) } {
+        vamp_mongodb.Session.get("schema", "imported")? is .Some(_)
+    }
+}
+
+priv fn provision(file: std.os.Fd, first: i64, stop: i64, expires: i64, stories: i64)
+    needs { vamp_mongodb.Session, std.sys.Random, std.sys.Fs } fails { vamp_mongodb.Error, std.sys.IoError } {
+    let batch = std.bytes.Bytes.new()
+    for actor in first..stop {
+        for lane in [0i64, 1i64] {
+            let cookie = std.enc.hex_str(std.sys.Random.bytes(32) ?? fail vamp_mongodb.Error.Configuration)
+            let proof = std.enc.hex_str(std.sys.Random.bytes(32) ?? fail vamp_mongodb.Error.Configuration)
+            let visit = nightwire_mongo.Visit { space: TRIAL, actor, proof, expires, deadline: expires, total: stories }
+            vamp_mongodb.Session.insert("visits", cookie, document(visit)?)?
+            batch.push_str("${std.json.encode(Lane { actor, lane, cookie: move cookie })}\n")
+        }
+    }
+    std.sys.Fs.write_all(file, batch.view_of())?
+}
+
+priv fn load_trial(csv: str, roster: str)
+    needs { vamp_mongodb.Clients, vamp_mongodb.Native, std.sys.Fs, std.sys.Random, std.sys.Clock }
+    fails { vamp_mongodb.Error, std.sys.IoError } {
+    let input = fixture(csv) ?? fail vamp_mongodb.Error.Configuration
+    if !nightwire_mongo.ready()? { fail vamp_mongodb.Error.Configuration }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(roster), .CreateNew, 384)?
+    let keep = false
+    defer {
+        std.sys.Fs.close_quiet(move fd)
+        if !keep { let _ = try std.sys.Fs.remove(roster) }
+    }
+    if std.sys.Fs.stat_fd(fd)?.mode & 511 != 384 { fail vamp_mongodb.Error.Configuration }
+    let expires = std.sys.Clock.wall().ns / 1_000_000_000 + 86_400
+    // Existing, interrupted and completed loads cannot be re-used.
+    provide { vamp_mongodb.Checkout(true) } {
+        vamp_mongodb.Session.insert("schema", "loading", document(input.members)?)?
+        vamp_mongodb.Session.commit()?
+    }
+    let at = 1u64
+    while at < input.lines.len() - 1 {
+        let end = std.num.min(at + 512, input.lines.len() - 1)
+        provide { vamp_mongodb.Checkout(true) } {
+            for i in at..end { load_record(input.lines[i])? }
+            vamp_mongodb.Session.commit()?
+        }
+        at = end
+    }
+    let first = 1i64
+    while first <= input.members.to_i64() {
+        let stop = std.num.min(first + 128, input.members.to_i64() + 1)
+        provide { vamp_mongodb.Checkout(true) } {
+            provision(fd, first, stop, expires, input.stories.to_i64())?
+            vamp_mongodb.Session.commit()?
+        }
+        first = stop
+    }
+    std.sys.Fs.sync(fd, .Stable)?
+    provide { vamp_mongodb.Checkout(true) } {
+        vamp_mongodb.Session.insert("schema", "imported", document(input.members)?)?
+        vamp_mongodb.Session.commit()?
+    }
+    keep = true
+}
+
+priv fn trial_command(args: [str])
+    needs { vamp_mongodb.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random }
+    fails { vamp_mongodb.Error, std.sys.IoError } {
+    if args.len() < 3 || args[1] != "--database" { fail vamp_mongodb.Error.Configuration }
+    provide { vamp_mongodb.Pooled(local_uri(args[2])?, "nightwire_benchmark", 1) } {
+        if args[0] == "bench-export" && args.len() == 3 {
+            if !trial_ready()? { fail vamp_mongodb.Error.Configuration }
+            let bytes = provide { vamp_mongodb.Checkout(true) } {
+                let result = saved_rows()?
+                vamp_mongodb.Session.commit()?
+                move result
+            }
+            std.sys.Stdio.write_out_no_sigpipe(bytes.view_of())?
+        } else if args[0] == "bench-import" && args.len() == 7 && args[3] == "--fixture" &&
+            args[5] == "--roster" && args[4].starts_with("/") && args[6].starts_with("/") {
+            load_trial(args[4], args[6])?
+        } else { fail vamp_mongodb.Error.Configuration }
+    }
+}

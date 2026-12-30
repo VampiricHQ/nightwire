@@ -1,41 +1,14 @@
 namespace nightwire
 
-// Pin the exact bytes of the two logical fixtures. This also fixes row order,
-// member timestamps, actor distribution and the sole CSV field with a comma.
-priv const QUICK: str = "53eb146d2a1e751c23620806362c2923b0e6b5152b0f40fa12f7486eac27208d"
-priv const SCORED: str = "f85573651e97fa2349473353c64d5bdda3ee218bc0a93d3589de115ca8233520"
-
-priv struct Trial { members: u64, stories: u64, lines: Vec<str> }
-
-priv fn fixture(path: str) -> Trial needs { std.sys.Fs } fails { sql.Error } {
-    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 16_777_216) ?? fail sql.Error.Usage
-    let sha = std.crypto.Sha256.new()
-    sha.update(data.view_of())
-    let hash = std.enc.hex_str(sha.finish())
-    if hash != QUICK && hash != SCORED { fail .Usage }
-    let members = if hash == QUICK { 100u64 } else { 10_000u64 }
-    let stories = if hash == QUICK { 200u64 } else { 50_000u64 }
-    let csv = data.to_str() ?? fail sql.Error.Usage
-    let lines = csv.split("\n")
-    if lines.len() != members + stories * 5 + 2 || !lines[lines.len()-1].is_empty() ||
-        lines[0] != "entity,id,actor,target,created_s,value,detail" { fail .Usage }
-    Trial { members, stories, lines: move lines }
-}
-
-priv fn integer(value: str) -> i64 fails { sql.Error } {
-    std.num.parse_i64(value) ?? fail sql.Error.Usage
-}
-
 priv fn insert_rows(lines: [str], entity: str) needs { sql.Db } fails { sql.Error } {
     let rows: Vec<sql.Query> = []
     for line in lines {
-        let fields = line.split(",")
-        if fields.len() < 7 || fields[0] != entity { fail .Usage }
-        let id = integer(fields[1])?
-        let created = integer(fields[4])?
+        let (row, created) = fixture_row(line)?
+        if row.entity != entity { fail .Usage }
+        let id = row.id
         if entity == "member" {
-            let name = fields[5]
-            let age = integer(fields[6])?
+            let name = row.value
+            let age = integer(row.detail)?
             if id == 11 || id == 22 || id == 33 {
                 // The normal migration owns Mira, Sol and Ren.
                 if sql"UPDATE members SET age_years=$age,created_s=$created WHERE id=$id AND name=$name".exec()? != 1 {
@@ -43,20 +16,10 @@ priv fn insert_rows(lines: [str], entity: str) needs { sql.Db } fails { sql.Erro
                 }
             } else { rows.push(sql"($id,$name,$age,$created)") }
         } else if entity == "story" {
-            let author = integer(fields[2])?
-            let title = if fields.len() == 8 {
-                let left = fields[5].strip_prefix("\"") ?? fail sql.Error.Usage
-                let right = fields[6].strip_suffix("\"") ?? fail sql.Error.Usage
-                "$left,$right"
-            } else { fields[5].clone() }
-            let url = fields[fields.len() - 1]
-            rows.push(sql"($TRIAL_BOARD,$id,$author,$title,$url,$created)")
+            rows.push(sql"($TRIAL_BOARD,$id,${row.actor},${row.value},${row.detail},$created)")
         } else if entity == "comment" {
-            let author = integer(fields[2])?
-            let story = integer(fields[3])?
-            let body = fields[5]
-            if fields[6] != "0" { fail .Usage }
-            rows.push(sql"($TRIAL_BOARD,$story,$id,NULL,$author,$body,0,$created)")
+            if row.detail != "0" { fail .Usage }
+            rows.push(sql"($TRIAL_BOARD,${row.target},$id,NULL,${row.actor},${row.value},0,$created)")
         } else { fail .Usage }
     }
     if rows.is_empty() { return }
@@ -74,6 +37,7 @@ priv fn insert_rows(lines: [str], entity: str) needs { sql.Db } fails { sql.Erro
 priv fn insert_section(lines: [str], entity: str) needs { sql.Db } fails { sql.Error } {
     // Cap transaction size independently of provider and keep statements
     // below the server's parameter limit even for the full scored file.
+    let batch = if sql.Db.dialect() == .Mysql { 32u64 } else { 128u64 }
     let at = 0u64
     while at < lines.len() {
         let end = std.num.min(lines.len(), at + 8192)
@@ -81,7 +45,7 @@ priv fn insert_section(lines: [str], entity: str) needs { sql.Db } fails { sql.E
             provide { sql.InTx(tx.id()) } {
                 let pos = at
                 while pos < end {
-                    let next = std.num.min(pos + 128, end)
+                    let next = std.num.min(pos + batch, end)
                     insert_rows(lines[pos..next], entity)?
                     pos = next
                 }
@@ -104,8 +68,10 @@ priv fn load_board(input: Trial, fd: std.os.Fd, postgres: bool)
     insert_section(input.lines[stories..comments], "story")?
     insert_section(input.lines[comments..(input.lines.len()-1)], "comment")?
     let first = 1i64
+    // Two visits with four bound values per member. MySQL accepts 256.
+    let step = if sql.Db.dialect() == .Mysql { 32i64 } else { 128i64 }
     while first <= input.members.to_i64() {
-        let last = std.num.min(input.members.to_i64(), first + 127)
+        let last = std.num.min(input.members.to_i64(), first + step - 1)
         let lanes = provision(first, last, expires)?
         let batch = std.bytes.Bytes.new()
         for lane in lanes { batch.push_str("${std.json.encode(lane)}\n") }

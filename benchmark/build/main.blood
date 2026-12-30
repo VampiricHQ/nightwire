@@ -8,13 +8,23 @@ priv fn once(text: str, before: str, after: str) -> str fails { std.sys.IoError 
 }
 
 priv fn overlay(file: str, text: str) -> str fails { std.sys.IoError } {
+    if file == "db/mysql_migrations.blood" { return mysql_trial_schema(text)? }
+    if file == "config/databases.blood" {
+        return once(text, "let options = boot_options(args, true)", r#"if !bench_command(args) { return 2 }
+    if args[0] == "bench-import" || args[0] == "bench-export" { return mysql_trial_command(args)? }
+    let options = boot_options(args, true)"#)?
+    }
+    if file == "clients/mysql/main.blood" {
+        return once(text, "target(args) ?? return nightwire.run(args)?", "target(args) ?? return 2")?
+    }
     if file == "main.blood" {
         let run = once(text, "let options = try {", r#"if !args.is_empty() && args[0] == "bench-import" { return import_command(args)? }
+    if !args.is_empty() && args[0] == "bench-export" { return export_command(args)? }
     let options = try {"#)?
         let init = once(run, "let assets = vamp_server.load_assets", r#"if !trial_ready()? { return report(1, "a fresh benchmark import is required")? }
     let assets = vamp_server.load_assets"#)?
         return once(init, "let args = std.os.args()", r#"let args = std.os.args()
-    if !bench_command(args) { return report(2, "expected db prepare, bench-import or server")? }"#)?
+    if !bench_command(args) { return report(2, "expected db prepare, bench-import, bench-export or server")? }"#)?
     }
     if file == "config/workers.blood" {
         return once(text, "app_action(req, config, table)", "bench_timed(req, config, table)")?
@@ -81,8 +91,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Ra
     if args == ["--test"] { command.args = ["test", "--frozen", "--engine", "native", "import_tests.blood"] }
     else if args == ["--check"] { command.args = ["check", "--frozen"] }
     else if args == ["--lint"] { command.args = ["lint", "--frozen"] }
-    else if args.is_empty() || args == ["--release"] {
-        command.args = ["build", "nightwire.main", "--frozen", "-o", "$root/tmp/bench_app"]
+    else if args.is_empty() || args == ["--release"] || args == ["--mysql", "--release"] {
+        let mysql = args.len() == 2
+        let entry = if mysql { "mysql_demo.main" } else { "nightwire.main" }
+        let binary = if mysql { "bench_mysql" } else { "bench_app" }
+        command.args = ["build", entry, "--frozen", "-o", "$root/tmp/$binary"]
         if !args.is_empty() { command.args.push("--release") }
     } else { return 2 }
     std.sys.Fs.make_dir_all("$root/tmp")?
@@ -103,4 +116,32 @@ test "a moved or duplicated worker call fails closed" {
     let call = "app_action(req, config, table)"
     assert (try overlay("config/workers.blood", "$call $call")) is .Err(_)
     assert overlay("config/workers.blood", call)? == "bench_timed(req, config, table)"
+}
+
+test "MySQL preparation uses trial migrations and refuses a moved definition" {
+    assert (try mysql_trial_schema("unrecognized schema")) is .Err(_)
+}
+
+// MySQL commits DDL implicitly. Put trial fields in the original CREATEs
+// so that preparation verifies their definitions and import remains DML.
+priv fn mysql_trial_schema(text: str) -> str fails { std.sys.IoError } {
+    let members = once(text, "  PRIMARY KEY (`id`),\n  UNIQUE KEY `name`", "  `age_years` bigint DEFAULT NULL,
+  `created_s` bigint DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `name`")?
+    let stories = once(members, "  PRIMARY KEY (`space`,`id`),\n  KEY `story_author`", "  `created_s` bigint DEFAULT NULL,
+  `points` bigint NOT NULL DEFAULT '0',
+  PRIMARY KEY (`space`,`id`),
+  KEY `story_author`")?
+    let rank = once(stories, "  CONSTRAINT `story_author`", "  KEY `trial_rank` (`space`,`points`,`id`),
+  CONSTRAINT `story_author`")?
+    let comments = once(rank, "  `depth` bigint NOT NULL,", "  `depth` bigint NOT NULL,
+  `created_s` bigint DEFAULT NULL,")?
+    once(comments, "    ]\n}", r#"        sql.Migration { version: 12, name: "trial_writer", up: "CREATE TABLE `trial_writer` (
+  `space` bigint NOT NULL,
+  `last_comment` bigint NOT NULL,
+  PRIMARY KEY (`space`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+    ]
+}"#)?
 }

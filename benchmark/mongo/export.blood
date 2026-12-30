@@ -1,0 +1,60 @@
+namespace nightwire
+
+priv fn decode<T: std.Json>(text: str) -> T fails { vamp_mongodb.Error } {
+    std.json.decode<T>(text) ?? fail vamp_mongodb.Error.Document
+}
+
+priv fn project(collection: str, line: str) -> LogicalRow fails { vamp_mongodb.Error } {
+    if collection == "members" {
+        let row = decode<ActorDoc>(line)?
+        return LogicalRow { entity: "member", id: row.id, value: row.name.clone(), detail: "${row.age}" }
+    }
+    if collection == "stories" {
+        let row = decode<StoryDoc>(line)?
+        if row.space != TRIAL { fail .Document }
+        return LogicalRow { entity: "story", id: row.id, actor: row.author, value: row.title.clone(),
+                            detail: row.url.clone(), points: row.points }
+    }
+    if collection == "comments" {
+        let row = decode<nightwire_mongo.Comment>(line)?
+        if row.space != TRIAL { fail .Document }
+        let parent = row.parent ?? 0i64
+        return LogicalRow { entity: "comment", id: row.id, actor: row.author, target: row.story,
+                            value: row.body.clone(), detail: "$parent", depth: row.depth }
+    }
+    if collection != "votes" { fail .Configuration }
+    let row = decode<nightwire_mongo.Vote>(line)?
+    if row.space != TRIAL { fail .Document }
+    LogicalRow { entity: "vote", actor: row.member, target: row.story, value: "up" }
+}
+
+// Scan all application documents, without filtering out unexpected spaces.
+// Reconcile the materialized reply counters before dropping that redundancy.
+priv fn saved_rows() -> std.bytes.Bytes needs { vamp_mongodb.Session } fails { vamp_mongodb.Error } {
+    let out = std.bytes.Bytes.new()
+    let filter = decode<std.json.Value>("{}")?
+    let replies = Vec.filled<i64>(50_041, 0)
+    for name in ["members", "stories", "comments", "votes"] {
+        let order: Vec<vamp_mongodb.Order> = if name == "votes" { [.{field: "story"}, .{field: "member"}] }
+            else { [.{field: "id"}] }
+        let skip = 0u64
+        loop {
+            let rows = vamp_mongodb.Session.find(name, filter, order, skip, 100)?
+            for line in rows {
+                let row = project(name, line)?
+                if name == "stories" {
+                    if row.id < 1 || row.id >= replies.len().to_i64() { fail .Document }
+                    replies[row.id.to_u64()] += decode<StoryDoc>(line)?.replies
+                } else if name == "comments" {
+                    if row.target < 1 || row.target >= replies.len().to_i64() { fail .Document }
+                    replies[row.target.to_u64()] -= 1
+                }
+                emit_row(mut out, row)
+            }
+            if rows.len() < 100 { break }
+            skip += 100
+        }
+    }
+    for delta in replies { if delta != 0 { fail .Document } }
+    move out
+}

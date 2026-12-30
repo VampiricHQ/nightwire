@@ -1,5 +1,10 @@
 namespace nightwire
 
+test "the trial executable accepts export without admitting app tasks" {
+    assert bench_command(["bench-export", "--database", "trial.hcx"])
+    assert !bench_command(["tasks"])
+}
+
 priv fn trial_get(cookie: str, path: str) -> str needs { http.App, std.r#test.Asserts } {
     let res = http.call(.Get, path, "Cookie: nw=$cookie")
     assert res.status == 200 && res.header("Set-Cookie") is .None
@@ -115,13 +120,37 @@ priv fn quick_block(trace: str, roster: str)
     }
 }
 
-priv fn final_rows() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+priv fn final_rows() needs { sql.Db, std.sys.Clock, std.r#test.Asserts } fails { sql.Error } {
     assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 19
     assert sql"SELECT points FROM stories WHERE id=42".scalar<i64>()? == 19
     assert sql"SELECT last_comment FROM trial_writer WHERE space=$TRIAL_BOARD".scalar<i64>()? == 810
     assert sql"SELECT COUNT(*) FROM votes WHERE member=22 AND story=42".scalar<i64>()? == 1
     assert sql"SELECT COUNT(*) FROM comments".scalar<i64>()? == 810
     assert sql"SELECT COUNT(DISTINCT parent) FROM comments WHERE depth=1".scalar<i64>()? == 10
+    let snapshot = saved_rows()?.into_str_lossy()
+    let lines = snapshot.trim().split("\n")
+    assert lines.len() == 1129 && !snapshot.contains("cookie") && !snapshot.contains("proof")
+    let votes = 0u64
+    let replies = 0u64
+    for line in lines {
+        let row = std.json.decode<LogicalRow>(line) ?? fail sql.Error.Decode
+        if row.entity == "member" && row.id == 11 { assert row.value == "Mira" && row.detail == "31" }
+        if row.entity == "story" && row.id == 42 { assert row.points == 19 && row.actor == 11 }
+        if row.entity == "comment" {
+            if row.id <= 800 { assert row.depth == 0 && row.detail == "0" }
+            else {
+                assert row.depth == 1 && row.detail != "0" && row.value.starts_with("Reply ")
+                replies += 1
+            }
+        }
+        if row.entity == "vote" {
+            assert row.target == 42 && row.value == "up" && row.id == 0
+            votes += 1
+        }
+    }
+    assert votes == 19 && replies == 10
+    let _ = sql"INSERT INTO spaces(id,expires) VALUES (42,1000)".exec()?
+    assert (try saved_rows()) is .Err(.Usage)
 }
 
 @timeout(ms: 180_000)

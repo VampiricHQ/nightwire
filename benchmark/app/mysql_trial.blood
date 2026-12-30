@@ -1,0 +1,30 @@
+namespace nightwire
+
+// Called only from mysql_demo with an already open, dedicated local socket.
+priv fn mysql_trial_command(args: [str]) -> u8
+    needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+    if args.len() < 3 || args[1] != "--database" || !args[2].starts_with("mysql:/") { return 2 }
+    try {
+        let _ = mysql_settings()?
+        if args[0] == "bench-export" && args.len() == 3 {
+            if !mysql_ready()? { return 1 }
+            export_rows()?
+            return 0
+        }
+        if args.len() != 7 || args[0] != "bench-import" || args[3] != "--fixture" || args[5] != "--roster" ||
+            !args[4].starts_with("/") || !args[6].starts_with("/") { return 2 }
+        let input = fixture(args[4])?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(args[6]), .CreateNew, 384)?
+        let keep = false
+        defer {
+            std.sys.Fs.close_quiet(move fd)
+            if !keep { let _ = try std.sys.Fs.remove(args[6]) }
+        }
+        if std.sys.Fs.stat_fd(fd)?.mode & 511 != 384 { return 1 }
+        load_board(input, fd, false)?
+        keep = true
+        0
+    } catch {
+        _ => report(1, "MySQL benchmark operation failed")?,
+    }
+}

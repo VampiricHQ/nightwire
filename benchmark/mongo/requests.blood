@@ -1,0 +1,66 @@
+namespace nightwire
+
+// Trial tokens never allocate visits, reset the board or change actor.
+priv fn dispatch(req: http.Request, action: str)
+    -> http.Response needs { vamp_mongodb.Session, std.sys.Clock, std.sys.Random } fails { vamp_mongodb.Error, sql.Error } {
+    if action != "front" && action != "page" && action != "story" && action != "submit" &&
+        action != "vote" && action != "comment" { return http.Response.status(403) }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let token = visitor_token(req)
+    let visit = nightwire_mongo.visit_for(token, now)? ?? return http.Response.status(403)
+    if visit.space != TRIAL || visit.deadline <= now { return http.Response.status(403) }
+    if req.head.method == .Post { return mutate(req, action, token, visit)? }
+    view_page(req, action, visit)?
+}
+
+priv struct Timing { count: std.sync.Atomic<u64>, elapsed: std.sync.Atomic<u64> }
+
+priv fn record_call(t: Timing, start: u64) needs { std.sys.Clock } {
+    let _ = t.elapsed.fetch_add(std.sys.Clock.now() - start, .SeqCst)
+    let _ = t.count.fetch_add(1, .SeqCst)
+}
+
+// Measure the actual session calls, excluding renderer and controller time.
+// A retry shares the same counters. No command text or document is logged.
+priv layer Measured(t: Timing): vamp_mongodb.Session needs { vamp_mongodb.Session, std.sys.Clock } {
+    fn get(name: str, key: str) -> Option<str> fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer record_call(t, start)
+        vamp_mongodb.Session.get(name, key)?
+    }
+    fn insert(name: str, key: str, value: std.json.Value) fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer record_call(t, start)
+        vamp_mongodb.Session.insert(name, key, value)?
+    }
+    fn put(name: str, key: str, value: std.json.Value) fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer record_call(t, start)
+        vamp_mongodb.Session.put(name, key, value)?
+    }
+    fn find(name: str, filter: std.json.Value, order: [vamp_mongodb.Order], skip: u64, limit: u64)
+        -> Vec<str> fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer record_call(t, start)
+        vamp_mongodb.Session.find(name, filter, order, skip, limit)?
+    }
+    fn update_one(name: str, key: str, guard: std.json.Value, change: std.json.Value) fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer record_call(t, start)
+        vamp_mongodb.Session.update_one(name, key, guard, change)?
+    }
+    fn commit() fails { vamp_mongodb.Error } {
+        let start = std.sys.Clock.now()
+        defer record_call(t, start)
+        vamp_mongodb.Session.commit()?
+    }
+    ..
+}
+
+priv fn stories_response(req: http.Request, action: str) -> http.Response
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock } {
+    let timing = Timing { count: std.sync.Atomic.new<u64>(0), elapsed: std.sync.Atomic.new<u64>(0) }
+    let response = trial_response(timing, req, action)
+    response.with_header("X-Bench-Calls", "${timing.count.load(.SeqCst)}")
+        .with_header("X-Bench-Ns", "${timing.elapsed.load(.SeqCst)}")
+}

@@ -37,8 +37,11 @@ priv fn stage(dir: str, lock: bool) needs { std.sys.Fs } fails { std.sys.IoError
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random }
     fails { std.sys.IoError, std.os.Errno } {
-    let args = std.os.args()
+    let options = std.os.args()
+    let bench = options.len() == 2 && options[0] == "--benchmark"
+    let args: Vec<str> = if bench { [options[1].clone()] } else { options.clone() }
     let lock = args == ["--lock"]
+    if lock && bench { return 2 }
     let command = std.sys.command("blood")
     let root = std.sys.Fs.resolve(".")?
     if lock { command.args = ["pkg", "lock"] }
@@ -46,7 +49,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Ra
     else if args == ["--check"] { command.args = ["check", "--frozen"] }
     else if args == ["--lint"] { command.args = ["lint", "--frozen"] }
     else if args.is_empty() || args == ["--release"] {
-        command.args = ["build", "nightwire.main", "--frozen", "-o", "$root/tmp/mongo_demo"]
+        let binary = if bench { "bench_mongo" } else { "mongo_demo" }
+        command.args = ["build", "nightwire.main", "--frozen", "-o", "$root/tmp/$binary"]
         if !args.is_empty() { command.args.push("--release") }
     } else { return 2 }
     std.sys.Fs.make_dir_all("$root/tmp")?
@@ -54,6 +58,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Ra
     std.sys.Fs.create_dir_mode(dir, 448)?
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
     stage(dir, lock)?
+    if bench { trial_stage(dir)? }
     command.cwd = dir.clone()
     command.stdout = .Inherit
     command.stderr = .Inherit
@@ -78,4 +83,54 @@ test "source staging excludes lockfiles, local configuration and database files"
         let copied = std.sys.Fs.list(dest)?
         assert copied.len() == 1 && copied[0].name == "main.blood"
     }
+}
+
+test "benchmark staging requires the expected database and controller source" {
+    assert (try trial_source("main.blood", "\"nightwire_http\"")) is .Err(_)
+    assert (try trial_source("stories.blood", "unrecognized code")) is .Err(_)
+}
+
+priv fn replace_once(text: str, before: str, after: str) -> str fails { std.sys.IoError } {
+    if text.count(before) != 1 { fail std.sys.io(.Invalid, "Nightwire MongoDB trial overlay mismatch") }
+    text.replace(before, after)
+}
+
+priv fn trial_source(file: str, source: str) -> str fails { std.sys.IoError } {
+    if file == "main.blood" {
+        if source.count("\"nightwire_http\"") != 2 { fail std.sys.io(.Invalid, file) }
+        let db = source.replace("\"nightwire_http\"", "\"nightwire_benchmark\"")
+        let entry = replace_once(db, "if args.len() == 4", r#"if args.len() >= 3 && (args[0] == "bench-import" || args[0] == "bench-export") {
+        return trial_command(args)?
+    }
+    if args.len() == 4"#)?
+        return replace_once(entry, "if !nightwire_mongo.ready()?", "if !trial_ready()?")?
+    }
+    if file == "model/app/models/private_boards.blood" {
+        // Many authenticated lanes share a single board. Token uniqueness
+        // remains enforced by the document key.
+        return replace_once(source, r#"index("visits", "board", [.{field: "space"}], true)"#,
+                                    r#"index("visits", "board", [.{field: "space"}], false)"#)?
+    }
+    if file == "stories.blood" {
+        let front = source.split_once("priv fn dispatch(") ?? fail std.sys.io(.Invalid, file)
+        let tail = front.after.split_once("priv fn transaction(") ?? fail std.sys.io(.Invalid, file)
+        let text = "${front.before}priv fn transaction(${tail.after}"
+        let transaction = replace_once(text, "priv fn transaction(req:", "priv fn transaction(timing: Timing, req:")?
+        let nested = replace_once(transaction, "provide { vamp_mongodb.Checkout(true) }",
+            "provide { vamp_mongodb.Checkout(true), Measured(timing) }")?
+        let body = replace_once(nested, "priv fn stories_response(req:", "priv fn trial_response(timing: Timing, req:")?
+        return replace_once(body, "return transaction(req, action)?", "return transaction(timing, req, action)?")?
+    }
+    fail std.sys.io(.Invalid, file)
+}
+
+priv fn trial_stage(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for file in ["main.blood", "stories.blood", "model/app/models/private_boards.blood"] {
+        let text = std.sys.Fs.read_text("$dir/$file") ?? fail std.sys.io(.Invalid, file)
+        std.sys.write_text("$dir/$file", trial_source(file, text)?)?
+    }
+    std.sys.Fs.remove("$dir/provider_tests.blood")?
+    std.sys.Fs.remove("$dir/test/fixtures/requests_tests.blood")?
+    for file in ["fixture.blood", "logical.blood"] { copy_source("benchmark/app/$file", "$dir/$file")? }
+    sources("benchmark/mongo", dir)?
 }
