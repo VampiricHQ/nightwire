@@ -1,0 +1,16 @@
+[Unit]
+Description=Nightwire local Vampiric demo with embedded Hemocortex
+Documentation=https://github.com/VampiricHQ/nightwire#run-locally
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/vampiric-demos/nightwire
+StateDirectory=vampiric-nightwire
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+UnsetEnvironment=NIGHTWIRE_SHARED NIGHTWIRE_MODERATOR
+ExecStartPre=%h/.local/share/vampiric-demos/nightwire/bin/nightwire db prepare --database %S/vampiric-nightwire/demo.hcx
+ExecStart=%h/.local/share/vampiric-demos/nightwire/bin/nightwire server --database %S/vampiric-nightwire/demo.hcx --port 13101 --workers 2
+TimeoutStopSec=30s
+StandardOutput=null

@@ -1,43 +1,14 @@
 # Nightwire
 
-Try the [MongoDB 8.0 HTTP app](mongodb/README.md#run-the-private-http-app) with a disposable replica and the same private boards. The optional binary keeps MongoDB libraries out of normal builds. See the [shared playground guide](PLAYGROUND.md) for moderation and limits on the SQL app.
+A tiny newspaper for the night shift. Run this [Vampiric Web](https://github.com/VampiricHQ/web) app on your own machine, submit a link, vote it onto the front page and follow a conversation through nested replies.
 
-A tiny newspaper for the night shift. Submit a link, vote it onto the front page and follow a conversation through nested replies. This server-rendered [Vampiric Web](https://github.com/VampiricHQ/web) app uses Blood 0.0.24. SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The same queries work with [Hemocortex](https://github.com/VampiricHQ/hemocortex) embedded or over loopback.
+## Run locally
 
-The example runs from this checkout. It includes the Vampiric 0.0.1 web and server packages, a package lock, four migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
-
-[MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
-It also supports the existing database modes. The standard app keeps SQLite as its default.
-
-## Start locally
-
-For build choices, see [provider compatibility and test limits](docs/compatibility.md).
-
-With Blood 0.0.24 and the Vampiric CLI on your path, run the following from the repository root.
+Install Git and Blood 0.0.24 with its native compiler. These commands run [Hemocortex](https://github.com/VampiricHQ/hemocortex) embedded in Nightwire. Both web workers share one journal. You can run the demo without the Vamp CLI or a separate database server.
 
 ```sh
-vamp db prepare
-vamp server --port 3000 --workers 2
-```
-
-Open [Nightwire on loopback](http://127.0.0.1:3000/). Preparation installs three members. The first visit creates a private board with two stories. Restart with the same database and browser to revisit your changes. A [private board resets](PLAYGROUND.md#reset-schedule) after 12 hours. Its session ends after 24 hours.
-
-Without the CLI, use the native Blood entry point.
-
-```sh
-mkdir -p tmp
-blood build nightwire.main -o tmp/nightwire
-tmp/nightwire db prepare --database tmp/development.sqlite3
-tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
-```
-
-## Try Hemocortex
-
-See the [Hemocortex 0.0.1 guide](docs/hemocortex-0.0.1.md) for pinned revisions and restart checks.
-
-From a fresh Nightwire checkout, fetch the locked dependencies, build the app and prepare an embedded journal. Both workers share one store.
-
-```sh
+git clone https://github.com/VampiricHQ/nightwire.git
+cd nightwire
 blood pkg fetch
 mkdir -p tmp
 blood build nightwire.main --frozen --release -o tmp/nightwire
@@ -45,7 +16,23 @@ tmp/nightwire db prepare --database tmp/demo.hcx
 tmp/nightwire server --database tmp/demo.hcx --port 13101 --workers 2
 ```
 
-Open [Nightwire](http://127.0.0.1:13101/). Switch to Sol. Open page two in two tabs, vote for the Moon story in both and revisit the front page. The story moves to first place with one vote. Stop the app with Ctrl+C, repeat the server command and reload in the same browser. Check the vote is still there.
+1. Open [http://127.0.0.1:13101/](http://127.0.0.1:13101/). Your private board starts with two stories. You’re reading as Mira.
+2. Choose **Sol**, then open **Next story** in two tabs. Click **Upvote** on *The Moon, mapped in a year of changing light* in both tabs.
+3. Follow **Top stories**. The Moon story should rank first with one vote. Sol gets only one vote per story, even when two tabs submit it.
+
+Press **Ctrl+C** to stop Nightwire. Keep `tmp/demo.hcx` and the `tmp/demo.hcx.head/` directory together. To restart, run only the server command from the same checkout.
+
+```sh
+tmp/nightwire server --database tmp/demo.hcx --port 13101 --workers 2
+```
+
+Reload the front page in the same browser profile to see Sol’s vote again. A [private board resets](PLAYGROUND.md#reset-schedule) after 12 hours and its session expires after 24 hours. For an optional local-only Linux service, see [Run Nightwire with systemd](ops/systemd/README.md).
+
+## Database choices
+
+The [Hemocortex 0.0.1 tutorial](docs/hemocortex-0.0.1.md) records the pinned revisions and restart checks. SQLite remains Nightwire’s default. The `.hcx` filename above selects embedded Hemocortex.
+
+### Hemocortex server
 
 Stop the app before switching modes. For standalone mode, run the pinned server in a separate terminal. Use a trusted machine. The database listens on loopback without authentication.
 
@@ -66,7 +53,31 @@ Repeat the vote in a fresh browser profile. Stop the app, then the database. Sta
 
 Stop the current owner before switching an existing Hemocortex journal between modes. Keep its entire `.head` directory with it. Legacy journals keep their `.head` file. The [standalone test](test/standalone_tests.blood) checks the ranking after a server restart. Jobs and task runners still use SQLite.
 
+### SQLite
+
+Stop Nightwire and reuse the executable from [Run locally](#run-locally) with a separate SQLite file.
+
+```sh
+tmp/nightwire db prepare --database tmp/development.sqlite3
+tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
+```
+
+If you have the Vamp CLI, you can also start the default SQLite app from the repository root.
+
+```sh
+vamp db prepare
+vamp server --port 3000 --workers 2
+```
+
+Open [http://127.0.0.1:3000/](http://127.0.0.1:3000/) in a fresh browser profile.
+
+### Other providers
+
+The standard app also supports [PostgreSQL 18](POSTGRES.md). Optional comparison builds serve the same private boards on [MySQL 8.4](MYSQL.md) or [MongoDB 8.0](mongodb/README.md#run-the-private-http-app). See [provider compatibility and test limits](docs/compatibility.md) and the [shared playground guide](PLAYGROUND.md) for moderation and limits on the SQL app.
+
 ## Take a tour
+
+If you already tried the vote above, choose **Reset private board** or open Nightwire in a fresh browser profile to start with the original ranking.
 
 1. Start as Mira. Follow **Next story**. Story 7 precedes story 42 because their scores are tied and the smaller ID wins.
 2. Switch to Sol, return to the second story and vote. Follow **Top stories**. Story 42 now ranks first, with one point.
@@ -103,6 +114,8 @@ Join the shared board explicitly from two different browser profiles. Each recei
 Shared mode is a local experiment. Use fictional content only. The app limits a board to 200 stories and a story to 100 comments with four reply levels. Use **Report** or **Block reader** on another guest’s contribution. The local operator can pause sharing and review reports. Keep the app on loopback.
 
 ## Implementation
+
+The checkout includes the Vampiric 0.0.1 web and server packages, a package lock, four migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
 
 - [Story routes](config/story_routes.blood), [form parsing](app/controllers/forms.blood) and [views](app/views/stories.blood) are shared by the [SQL controller](app/controllers/stories.blood) and the [MongoDB controller](mongodb/http/stories.blood). A random HttpOnly cookie identifies the visitor. POST requests require a form proof bound to the current board.
 - [Migrations](db/migrate/) define composite keys that keep stories, votes and parent comments on the same board. [Fixture v1](db/seeds.blood) gives every new board the same starting order.
