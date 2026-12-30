@@ -116,5 +116,16 @@ test "A07 raced forms, nested replies, restart, submissions and private board is
             after_restart(sol)
             assert !nightwire_mongo.verify()?
         }
+        // A fresh board per pair forces two first votes to contend, instead
+        // of only rereading a receipt installed by an earlier iteration.
+        provide { vamp_mongodb.Pooled(uri, database, 2), Application(.{}, story_endpoints()) } {
+            for _ in 0..16 {
+                let jar = new_jar()
+                let _ = read_page(jar, "/")
+                let vote = rendered(read_page(jar, "/page/2"), "/stories/42/vote")
+                race(jar, vote)
+                assert read_page(jar, "/stories/42").contains("Upvoted · 1")
+            }
+        }
     }
 }

@@ -113,7 +113,9 @@ priv fn stories_response(req: http.Request, action: str) -> http.Response
     needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock } {
     // Only retry aborted writes. A failed commit is always UnknownCommit,
     // never Write, and must never cause a second publication or reply.
-    for attempt in 0..4 {
+    // Give a competing transaction time to publish its receipt. Immediate
+    // retries can exhaust every attempt before that worker runs again.
+    for delay in [2i64, 8, 32, 96, 0] {
         try {
             return transaction(req, action)?
         } catch {
@@ -122,8 +124,8 @@ priv fn stories_response(req: http.Request, action: str) -> http.Response
             sql.Error.Constraint => return http.Response.text(422, "The board or thread has reached its limit."),
             vamp_mongodb.Error.InvalidKey => return http.Response.text(422, "Reply to a comment on this story."),
             vamp_mongodb.Error.Write => {
-                if attempt < 3 { continue }
-                return http.Response.text(409, "Refresh and try again.")
+                if delay == 0 { return http.Response.text(409, "Refresh and try again.") }
+                std.time.sleep(std.time.millis(delay))
             },
             vamp_mongodb.Error.UnknownCommit => return http.Response.text(503, "Result unknown. Reload to check the board."),
             vamp_mongodb.Error.Configuration | vamp_mongodb.Error.Document | vamp_mongodb.Error.TooLarge |

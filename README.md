@@ -11,6 +11,8 @@ It also supports the existing database modes. The standard app keeps SQLite as i
 
 ## Start locally
 
+For build choices, see [provider compatibility and test limits](docs/compatibility.md).
+
 With Blood 0.0.24 and the Vampiric CLI on your path, run the following from the repository root.
 
 ```sh
