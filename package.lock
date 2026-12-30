@@ -157,6 +157,16 @@ Lock {
       caps: [.Clock, .Fs, .Net]
     }
     LockedDep {
+      name: "vamp_live"
+      url: "https://github.com/VampiricHQ/web.git"
+      version: "0.0.1"
+      commit: "025a6d850575a88abae239790e97b05513556815"
+      hash: "blake3:df7c00605b097c6e6ee190fcb310acd2460651787e4e798cd2ba7b720f3f39c0"
+      path: "framework/live"
+      deps: ["http"]
+      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
       name: "vamp_mysql"
       url: "https://github.com/VampiricHQ/vamp_mysql.git"
       version: "0.0.1"

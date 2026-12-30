@@ -49,8 +49,10 @@ responses.
 
 Use the exact random ticket returned by the queue. A decision succeeds once
 with HTTP 204. Unknown and previously resolved tickets return 409. A pause
-persists through restarts. An operator can resume with shared entry still
-disabled at startup. Previously loaded pages may display old content until
+persists through restarts and invalidates existing shared forms and live
+watches. Reload the normal page for a fresh leave button. A private board
+keeps its current forms and watches. An operator can resume with shared entry
+still disabled at startup. Previously loaded pages may display old content until
 their next request. If a key is lost, restart without sharing and rotate it.
 
 Participants can report visible content from another guest. The server

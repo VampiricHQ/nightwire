@@ -86,15 +86,19 @@ priv fn page(v: Viewer, title: str, content: html.Html) -> http.Response {
     http.Response.html(200, move doc)
 }
 
-priv fn story_card(v: Viewer, story: Story) -> html.Html {
+priv fn story_card(v: Viewer, story: Story, read_only: bool = false) -> html.Html {
     let id = story.id
     let source = html.Url.parse(story.url) ?? return html.Html.empty()
     let host = link_host(story.url) ?? return html.Html.empty()
-    let auth = hidden(v)
     let label = if story.replies == 1 { "1 comment" } else { "${story.replies} comments" }
-    let vote = if story.voted {
+    let feedback = if read_only { html.Html.empty() } else { feedback_controls(v, id, 0, story.author_id) }
+    let vote = if read_only {
+        let points = if story.points == 1 { "1 vote" } else { "${story.points} votes" }
+        html"<span class=\"voted\" data-live-score=\"${story.points}\">▲ $points</span>"
+    } else if story.voted {
         html"<span class=\"voted\">✓ Upvoted · ${story.points}</span>"
     } else {
+        let auth = hidden(v)
         html"""
           <form method="post" action="/stories/$id/vote">
             $auth <button class="vote">▲ Upvote · ${story.points}</button>
@@ -114,7 +118,7 @@ priv fn story_card(v: Viewer, story: Story) -> html.Html {
         <h1><a href="/stories/$id">${story.title}</a></h1>
         <a href="$source" class="source" rel="nofollow noreferrer ugc">$host ↗</a>
         <div class="actions">$vote <a href="/stories/$id#discussion">$label</a></div>
-        ${feedback_controls(v, id, 0, story.author_id)}
+        $feedback
       </div>
     </article>
     """
@@ -164,12 +168,13 @@ priv fn reply_box(v: Viewer, story: i64, parent: i64, label: str) -> html.Html {
     """
 }
 
-priv fn thread(v: Viewer, story: i64, comments: [Comment], parent: i64) -> html.Html {
+priv fn thread(v: Viewer, story: i64, comments: [Comment], parent: i64, read_only: bool = false) -> html.Html {
     let parts: Vec<html.Html> = []
     for comment in comments {
         if (comment.parent ?? 0) != parent { continue }
-        let children = thread(v, story, comments, comment.id)
-        let form = if comment.depth < 4 {
+        let children = thread(v, story, comments, comment.id, read_only)
+        let feedback = if read_only { html.Html.empty() } else { feedback_controls(v, story, comment.id, comment.author_id) }
+        let form = if !read_only && comment.depth < 4 {
             let box = reply_box(v, story, comment.id, "Reply to ${comment.author}")
             html"<details><summary>Reply</summary>$box</details>"
         } else { html.Html.empty() }
@@ -177,7 +182,7 @@ priv fn thread(v: Viewer, story: i64, comments: [Comment], parent: i64) -> html.
           <article class="comment" id="comment-${comment.id}">
             <h3>${comment.author}</h3>
             <p>${comment.body}</p>
-            ${feedback_controls(v, story, comment.id, comment.author_id)}
+            $feedback
             $form $children
           </article>
         """)

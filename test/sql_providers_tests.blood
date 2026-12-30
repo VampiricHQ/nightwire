@@ -23,6 +23,9 @@ priv fn mysql_journey(mut b: MysqlBrowser, restarted: bool)
     assert mysql_request(mut b, "/page/2")?.contains("href=\"/stories/7\"")
     let result = mysql_request(mut b, "/stories/42")?
     assert result.contains("2 comments") && result.contains("Sol’s moon") && result.count("Midnight") == 1
+    let live = mysql_request(mut b, "/stories/42?live=1")?
+    assert live.contains("data-live-score=\"1\"") && live.contains("Sol’s moon")
+    assert live.count("Midnight") == 1 && !live.contains("<form")
 }
 
 priv fn mysql_shared(mut b: MysqlBrowser, key: str)
@@ -43,9 +46,11 @@ priv fn mysql_shared(mut b: MysqlBrowser, key: str)
     let again = mysql_submit(mut b, rendered(private, "/playground", "mode", "join"))?
     assert again.contains("Shared playground")
     let thread = mysql_request(mut b, "/stories/7")?
+    assert mysql_request(mut b, "/stories/7?live=1")?.contains("Second bat")
     let _ = mysql_submit(mut b, rendered(thread, "/stories/7/feedback", "choice", "report", .{ item: "1" }))?
     mysql_hide(b.port, key, "Second bat")?
     assert !mysql_request(mut other, "/stories/7")?.contains("Second bat")
+    assert !mysql_request(mut other, "/stories/7?live=1")?.contains("Second bat")
 }
 
 test "A05 MySQL is explicit and its table ledger rejects different checksums offline" {

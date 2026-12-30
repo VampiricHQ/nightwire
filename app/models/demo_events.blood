@@ -1,0 +1,60 @@
+namespace nightwire
+
+priv fn live_path(req: http.Request, action: str) -> str fails { sql.Error } {
+    match action {
+        "front" => "/",
+        "story" => "/stories/${request_id(req)?}",
+        "page" => "/page/${request_id(req)?}",
+        _ => fail sql.Error.NotFound,
+    }
+}
+
+// Poll only committed HTML visible to this visitor. Bind both sides of a
+// block to a new audience, even when the blocked story isn't on this page.
+// Blocks are append-only until the shared generation rolls over.
+priv fn live_snapshot(req: http.Request, action: str, playground: bool, now: i64) -> http.Response
+    needs { sql.Db } fails { sql.Error } {
+    let path = live_path(req, action)?
+    let visit = visit_for(visitor_token(req), now)? ?? fail sql.Error.NotFound
+    if visit.shared == 1 && !sharing_open(playground)? { fail .NotFound }
+    let viewer = resolve_viewer(visit, now, playground)?
+    if viewer.cycle.deadline <= now { fail .NotFound }
+    let blocks = if viewer.shared {
+        sql"SELECT COUNT(*) FROM play_blocks WHERE room=${viewer.space}
+            AND (low=${viewer.member} OR high=${viewer.member})".scalar<i64>()?
+    } else { 0i64 }
+    let audience = "${visit.id}/${visit.shared}/${viewer.space}/${viewer.member}/${viewer.cycle.generation}/$blocks"
+    let reader = vamp_live.Reader { path: path.clone(), secret: viewer.proof.clone(), audience }
+    let rank = if action == "story" { 0i64 } else if action == "page" { request_id(req)? } else { 1i64 }
+    let story = if rank == 0 { visible_story(viewer, request_id(req)?)? }
+                else { visible_story(viewer, 0, rank - 1)? }
+    let row = story ?? fail sql.Error.NotFound
+    let details = if rank == 0 {
+        live_discussion(viewer, row.id, visible_comments(viewer, row.id)?)
+    } else {
+        live_rank(rank, visible_story_count(viewer)?)
+    }
+    let page = live_document(viewer, path, row, details)
+    vamp_live.respond(req.query(), reader, move page)
+}
+
+priv fn live_stories(req: http.Request, action: str, playground: bool, postgres: bool) -> http.Response
+    needs { sql.Db, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    try {
+        sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> http.Response {
+            provide { sql.InTx(tx.id()) } {
+                if postgres { let _ = sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ".exec()? }
+                live_snapshot(req, action, playground, now)?
+            }
+        })?
+    } catch {
+        sql.Error.Busy | sql.Error.Timeout | sql.Error.Connection => vamp_live.retry(),
+        sql.Error.NotFound => vamp_live.closed(),
+        sql.Error.Usage | sql.Error.Constraint | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation |
+        sql.Error.Decode | sql.Error.Syntax { .. } | sql.Error.Transaction |
+        sql.Error.MigrationMismatch { .. } | sql.Error.Internal =>
+            http.Response.status(500).with_header("Cache-Control", "private, no-store")
+                .with_header("Referrer-Policy", "no-referrer").with_header("X-Frame-Options", "DENY"),
+    }
+}

@@ -33,7 +33,10 @@ priv fn overlay(file: str, text: str) -> str fails { std.sys.IoError } {
         return once(text, "return moderate(req, config.moderator_digest, config.postgres)", "return http.Response.status(403)")?
     }
     if file == "app/controllers/stories.blood" {
-        let gated = once(text, "maintain_demos(now, postgres)?", r#"if !bench_action(action) { return http.Response.status(403) }"#)?
+        // Live demo readers belong to real visits, never to the imported trial.
+        let quiet = once(text, "return live_stories(req, action, playground, postgres)", "return http.Response.status(403)")?
+        let normal = once(quiet, "let watch = watch_link(live_path(req, action)?)", "let watch = html.Html.empty()")?
+        let gated = once(normal, "maintain_demos(now, postgres)?", r#"if !bench_action(action) { return http.Response.status(403) }"#)?
         let scores = once(gated, "let _ = cast_vote(v, id)?", "award_vote(v, id)?")?
         let snapshot = once(scores, "let res = view_page(req, action, v)?", "let res = trial_page(req, action, v, postgres)?")?
         return once(snapshot, "let found = visit_for(token, now)?", r#"let found = visit_for(token, now)?

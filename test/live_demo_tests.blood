@@ -1,0 +1,161 @@
+namespace nightwire
+
+priv fn live_get(jar: VisitorJar, path: str, status: u16) -> http.Response
+    needs { http.App, std.r#test.Asserts } {
+    let res = http.call(.Get, path, "Cookie: ${jar.cookie}")
+    vamp_web.assert_status("GET", path, status, res.status)
+    assert res.header("Set-Cookie") is .None
+    assert (res.header("Cache-Control") ?? "").contains("no-store")
+    if status == 200 { assert res.header("X-Vamp-Event") is .None }
+    if status == 404 {
+        assert res.body.as_bytes().is_empty()
+        assert res.header("Refresh") is .None && res.header("Location") is .None
+        assert res.header("X-Vamp-Event") is .None
+    }
+    res
+}
+
+test "D04 watching a Nightwire page never registers or renews a visitor" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let _ = sql.migrate(migrations())?
+        let _ = live_get(.{ cookie: "" }, "/?live=1", 404)
+        assert sql"SELECT COUNT(*) FROM visits".scalar<i64>()? == 0
+        let visitor = new_jar()
+        for path in ["/", "/stories/7", "/page/2"] {
+            assert read_page(visitor, path).contains("href=\"$path?live=1\">Watch live</a>")
+            let page = live_get(visitor, "$path?live=1", 200)
+            assert markup(page).contains("data-vamp-live=\"connected\"")
+            assert markup(page).contains(">Refresh</a>") && markup(page).contains(">Back to normal</a>")
+            assert !markup(page).contains("<form") && !markup(page).contains("<script")
+        }
+        let _ = live_get(visitor, "/stories/43?live=1", 404)
+        let _ = live_get(visitor, "/page/3?live=1", 404)
+        let _ = live_get(visitor, "/submit?live=1", 404)
+        std.sys.Clock.Test.advance(std.time.seconds(43200))
+        let _ = live_get(visitor, "/?live=1", 404)
+        assert sql"SELECT generation FROM demo_cycles WHERE slot=1".scalar<i64>()? == 1
+        std.sys.Clock.Test.advance(std.time.seconds(43200))
+        let _ = live_get(visitor, "/?live=1", 404)
+        assert sql"SELECT COUNT(*) FROM visits".scalar<i64>()? == 1
+    }
+}
+
+priv fn watch_path(page: http.Response) -> str needs { std.r#test.Asserts } {
+    let header = page.header("Refresh") ?? ""
+    assert header.contains("url=/") && header.contains("?watch=")
+    header.split("url=")[1].clone()
+}
+
+priv fn changed_view(jar: VisitorJar, watch: str) -> str needs { http.App, std.r#test.Asserts } {
+    let reply = live_get(jar, watch, 303)
+    assert reply.header("X-Vamp-Event") == .Some("refresh") && reply.body.as_bytes().is_empty()
+    let route = reply.header("Location") ?? ""
+    assert route.starts_with("${watch.split("?")[0]}?live=") && !route.ends_with("=1")
+    route.clone()
+}
+
+priv fn private_views(a: VisitorJar, b: VisitorJar)
+    needs { http.App, sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    let front = live_get(a, "/?live=1", 200)
+    assert markup(front).contains("field guide") && markup(front).contains("Rank 1 of 2")
+    let watch = watch_path(front)
+    let rank = watch_path(live_get(a, "/page/2?live=1", 200))
+    let other = watch_path(live_get(b, "/?live=1", 200))
+    let _ = live_get(b, watch, 404)
+    let _ = live_get(a, watch.replace("/?", "/stories/7?"), 404)
+    let _ = live_get(a, "/?watch=bad", 404)
+
+    // A staged write, including the change in rank, cannot notify a reader.
+    let rollback = try sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql"INSERT INTO votes(space, story, member) VALUES (1,42,11)".exec()?
+            fail sql.Error.Transaction
+        }
+    })
+    assert rollback is .Err(.Transaction)
+    assert watch_path(live_get(a, watch, 200)) == watch
+    let _ = follow(a, rendered(read_page(a, "/stories/42"), "/stories/42/vote"))
+    let next = changed_view(a, watch)
+    let changed = live_get(a, next, 200)
+    assert markup(changed).contains("The Moon") && markup(changed).contains("data-live-score=\"1\"")
+    assert markup(live_get(a, changed_view(a, rank), 200)).contains("field guide")
+    assert watch_path(live_get(b, other, 200)) == other
+
+    let _ = follow(a, rendered(read_page(a, "/"), "/viewer", "actor", "22"))
+    let _ = live_get(a, next, 404)
+    let _ = live_get(a, watch_path(changed), 404)
+    let before_reset = watch_path(live_get(a, "/?live=1", 200))
+    let _ = follow(a, rendered(read_page(a, "/"), "/reset"))
+    let _ = live_get(a, before_reset, 404)
+    assert markup(live_get(a, "/?live=1", 200)).contains("data-live-score=\"0\"")
+}
+
+priv fn shared_views(a: VisitorJar, b: VisitorJar, key: str)
+    needs { http.App, std.r#test.Asserts } {
+    let path = "/stories/7"
+    for jar in [a.clone(), b.clone()] {
+        let old = watch_path(live_get(jar, "$path?live=1", 200))
+        let _ = follow(jar, rendered(read_page(jar, "/"), "/playground", "mode", "join"))
+        let _ = live_get(jar, old, 404)
+    }
+    let first = live_get(b, "$path?live=1", 200)
+    let watch = watch_path(first)
+    assert markup(first).contains("data-live-score=\"0\"") && !markup(first).contains("<form")
+    let vote = rendered(read_page(a, path), "$path/vote")
+    for _ in 0..2 { let _ = follow(a, vote) }
+    let next = changed_view(b, watch)
+    // Simulate a dropped connection between the notification and the GET.
+    let message = rendered(read_page(a, path), "$path/comments", "", "", .{ parent: "0", comment: "Seen <twice>" })
+    let _ = follow(a, message)
+    let latest = live_get(b, next, 200)
+    assert markup(latest).contains("data-live-score=\"1\"")
+    assert markup(latest).contains("Seen &lt;twice&gt;") && !markup(latest).contains("<form")
+    let connected = watch_path(latest)
+    assert connected == watch_path(live_get(b, connected, 200))
+    let publish = rendered(read_page(a, "/submit"), "/stories", "", "", .{ title: "Guest link", url: "https://example.org/news" })
+    let _ = follow(a, publish)
+    let guest = watch_path(live_get(b, "/stories/43?live=1", 200))
+    let block = rendered(read_page(b, "/stories/43"), "/stories/43/feedback", "choice", "block", .{ item: "0" })
+    let _ = follow(b, block)
+    let _ = live_get(b, guest, 404)
+    let _ = live_get(b, "/stories/43?live=1", 404)
+    let _ = live_get(b, "/page/3?live=1", 404)
+    let _ = live_get(b, connected, 404)
+    let restricted = live_get(b, "$path?live=1", 200)
+    assert !markup(restricted).contains("Seen") && markup(restricted).contains("0 comments")
+    let _ = follow(b, rendered(read_page(b, "/"), "/playground", "mode", "leave"))
+    let _ = live_get(b, watch_path(restricted), 404)
+    let _ = live_get(b, next, 404)
+    let paused = watch_path(live_get(a, "/?live=1", 200))
+    let private_watch = watch_path(live_get(b, "/?live=1", 200))
+    let _ = review(key, "action=pause", 204)
+    let _ = live_get(a, paused, 404)
+    let _ = live_get(a, "/?live=1", 404)
+    assert watch_path(live_get(b, private_watch, 200)) == private_watch
+    let _ = review(key, "action=resume", 204)
+    // A disconnected reader could have missed both the pause and the resume.
+    let _ = live_get(a, paused, 404)
+    let _ = live_get(a, "/?live=1", 200)
+}
+
+priv fn live_journey(key: str) needs { sql.Db, http.App, std.r#test.Asserts } fails { sql.Error } {
+    let _ = sql.migrate(migrations())?
+    let a = new_jar()
+    let b = new_jar()
+    private_views(a, b)?
+    shared_views(a, b, key)
+}
+
+test "D04 private and shared Nightwire updates obey committed visibility on SQLite and Hemocortex" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        let config = AppConfig { playground: true, moderator_digest: operator_digest(key) }
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("live.hcx")?
+        provide { sql.sqlite.Memory, Application(config, app_routes(false)) } { live_journey(key)? }
+        provide { vamp_hemocortex.Open(path), Application(config, app_routes(false)) } { live_journey(key)? }
+    }
+}

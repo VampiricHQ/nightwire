@@ -3,14 +3,17 @@ namespace nightwire
 priv fn view_page(req: http.Request, action: str, viewer: Viewer) -> http.Response
     needs { sql.Db } fails { sql.Error } {
     if action == "submit" { return page(viewer, "Post a link", submit_form(viewer)) }
+    let watch = watch_link(live_path(req, action)?)
     if action == "story" {
         let story = visible_story(viewer, request_id(req)?)? ?? fail sql.Error.NotFound
         let comments = visible_comments(viewer, story.id)?
-        return page(viewer, story.title, discussion(viewer, story, comments))
+        let content = discussion(viewer, story, comments)
+        return page(viewer, story.title, html"$watch$content")
     }
     let current = if action == "page" { request_id(req)? } else { 1i64 }
     let story = visible_story(viewer, 0, current - 1)? ?? fail sql.Error.NotFound
-    page(viewer, "Top stories", front_page(viewer, story, current, visible_story_count(viewer)?))
+    let content = front_page(viewer, story, current, visible_story_count(viewer)?)
+    page(viewer, "Top stories", html"$watch$content")
 }
 
 priv fn respond_to_form(req: http.Request, action: str, visit: Visit, now: i64, playground: bool)
@@ -107,6 +110,10 @@ priv fn dispatch_stories(req: http.Request, action: str, playground: bool, postg
 
 priv fn stories_response(req: http.Request, action: str, playground: bool, postgres: bool) -> http.Response
     needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    // A reconnect may never register a visitor, renew a fixture or seed a board.
+    if req.head.method == .Get && vamp_live.requested(req.query()) {
+        return live_stories(req, action, playground, postgres)
+    }
     let response = try {
         dispatch_stories(req, action, playground, postgres)?
     } catch {

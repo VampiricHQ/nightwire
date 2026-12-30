@@ -85,6 +85,10 @@ priv fn rollover_shared(now: i64) needs { sql.Db, std.sys.Random } fails { sql.E
     let deadline = day * 86_400
     seed_board(-day, deadline)?
     install_cycle(0, deadline)?
+    revoke_shared_proofs()?
+}
+
+priv fn revoke_shared_proofs() needs { sql.Db, std.sys.Random } fails { sql.Error } {
     let shared = sql"SELECT id FROM visits WHERE shared=1".query_as<ExpiredGuest>()?
     for row in shared {
         let proof = nonce()?

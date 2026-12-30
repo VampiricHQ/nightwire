@@ -45,7 +45,11 @@ priv fn moderate_request(req: http.Request, digest: str, postgres: bool) -> http
             play_writer(postgres)?
             if (action == "pause" || action == "resume") && fields.len() == 1 {
                 let _ = sql"DELETE FROM play_pause WHERE id=1".exec()?
-                if action == "pause" { let _ = sql"INSERT INTO play_pause(id) VALUES (1)".exec()? }
+                if action == "pause" {
+                    let _ = sql"INSERT INTO play_pause(id) VALUES (1)".exec()?
+                    // A reader can miss an entire pause while offline.
+                    revoke_shared_proofs()?
+                }
                 return http.Response.empty(204)
             }
             if fields.len() != 2 || (action != "hide" && action != "dismiss") { fail sql.Error.Usage }

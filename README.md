@@ -74,6 +74,14 @@ profile. Each should have one vote and its own comment. The [sandbox test](test/
 also publishes a different story 43 in each board, tries a form from the other
 visitor and checks the rows after reopening SQLite and embedded Hemocortex twice.
 
+### Watch a rank or a discussion
+
+On the SQL app, choose **Watch live** on the front page, a numbered page or a story. The board follows a rank. A story follows its own score and thread. Keep the live page open and vote on story 42 in a second tab. When the vote commits, the first rank changes. A second private browser profile keeps its own scores. Join the shared board in both profiles to watch each other’s votes and replies.
+
+The read-only page checks every two seconds using the browser’s HTTP Refresh support. Choose **Refresh** to check manually or **Back to normal** to vote or comment. Each check runs the usual visibility queries in a read transaction. Changing characters, leaving a board, blocking a reader, resetting or reaching the deadline ends the old watch. Open the ordinary page again to start a new one. A live request alone cannot register a visitor or renew a board.
+
+Run `vamp test test/live_demo_tests.blood` for the [two-reader tests](test/live_demo_tests.blood) on SQLite and embedded Hemocortex.
+
 ### Try a shared board on loopback
 
 Prepare the database and follow the [operator guide](PLAYGROUND.md) to set `NIGHTWIRE_MODERATOR` privately. Start the native executable directly. The Vampiric CLI filters environment variables when starting the server.

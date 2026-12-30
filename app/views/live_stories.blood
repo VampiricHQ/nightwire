@@ -1,0 +1,52 @@
+namespace nightwire
+
+priv fn watch_link(path: str) -> html.Html {
+    let url = html.Url.parse_local("$path?live=1") ?? return html.Html.empty()
+    html"<p class=\"kicker\"><a href=\"$url\">Watch live</a></p>"
+}
+
+priv fn live_rank(rank: i64, total: i64) -> html.Html {
+    html"<p class=\"pager\" data-live-rank=\"$rank\">Rank $rank of $total</p>"
+}
+
+priv fn live_discussion(viewer: Viewer, story: i64, comments: [Comment]) -> html.Html {
+    let replies = thread(viewer, story, comments, 0, true)
+    html"""
+    <section class="discussion" id="discussion">
+      <h2>Discussion</h2>
+      $replies
+    </section>
+    """
+}
+
+priv fn live_document(viewer: Viewer, path: str, story: Story, details: html.Html) -> http.Response {
+    let normal = html.Url.parse_local(path) ?? return vamp_live.closed()
+    let refresh = html.Url.parse_local("$path?live=1") ?? return vamp_live.closed()
+    let mode = if viewer.shared { "Shared" } else { "Private" }
+    let card = story_card(viewer, story, true)
+    let doc = html"""
+    <!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>${story.title} · Nightwire Live</title>
+        <link rel="stylesheet" href="/assets/vamp.css">
+      </head>
+      <body>
+        <header><div class="wrap bar">
+          <a class="brand" href="/"><span class="seal" aria-hidden="true">✦</span>Nightwire</a>
+          <span class="mode">$mode · ${viewer.name}</span>
+        </div></header>
+        <main class="wrap" data-vamp-live="connected">
+          <nav class="deck" aria-label="Live reading">
+            <a href="$normal">Back to normal</a><span>Live · Read only</span><a href="$refresh">Refresh</a>
+          </nav>
+          $card
+          $details
+        </main>
+      </body>
+    </html>
+    """
+    http.Response.html(200, move doc)
+}
