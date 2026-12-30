@@ -53,7 +53,7 @@ tmp/nightwire db prepare --database hc://127.0.0.1:4949
 tmp/nightwire server --database hc://127.0.0.1:4949 --port 3000 --workers 2
 ```
 
-Stop the current owner before switching an existing Hemocortex journal between modes. Keep its `.head` file with it. The [standalone test](test/standalone_tests.blood) checks the ranking after a server restart. Jobs and task runners still use SQLite.
+Stop the current owner before switching an existing Hemocortex journal between modes. Keep its entire `.head` directory with it. Legacy journals keep their `.head` file. The [standalone test](test/standalone_tests.blood) checks the ranking after a server restart. Jobs and task runners still use SQLite.
 
 ## Take a tour
 
