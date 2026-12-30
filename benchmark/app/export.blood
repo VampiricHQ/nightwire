@@ -40,25 +40,45 @@ priv fn saved_rows() -> std.bytes.Bytes needs { sql.Db, std.sys.Clock } fails { 
         if rows.len() < 4096 { break }
         offset += 4096
     }
-    offset = 0
-    loop {
-        let rows = sql"SELECT id,story,parent,author,body,depth FROM comments ORDER BY id LIMIT 4096 OFFSET $offset".query_as<SavedComment>()?
+    // LIMIT alone leaves all 200,000 scored roots in the sort input. The
+    // trial assigns dense IDs inside the writing transaction. Check both
+    // tails and every ID before using the counter as an upper bound.
+    let last = sql"SELECT last_comment FROM trial_writer WHERE space=$TRIAL_BOARD".scalar<i64>()?
+    if last < 1 || last > 1_200_000 ||
+        sql"SELECT COUNT(*) FROM comments WHERE id<1 OR id>$last".scalar<i64>()? != 0 { fail .Usage }
+    let low = 0i64
+    while low < last {
+        let high = std.num.min(low + 4096, last)
+        let rows = sql"SELECT id,story,parent,author,body,depth FROM comments
+            WHERE space=$TRIAL_BOARD AND id>$low AND id<=$high ORDER BY id".query_as<SavedComment>()?
+        if rows.len().to_i64() != high - low { fail .Usage }
         for row in rows {
+            low += 1
+            if row.id != low { fail .Usage }
             let parent = row.parent ?? 0i64
             emit_row(mut out, LogicalRow { entity: "comment", id: row.id, actor: row.author, target: row.story,
                                            value: row.body.clone(), detail: "$parent", depth: row.depth })
         }
-        if rows.len() < 4096 { break }
-        offset += 4096
     }
-    offset = 0
-    loop {
-        let rows = sql"SELECT member,story FROM votes ORDER BY story,member LIMIT 4096 OFFSET $offset".query_as<SavedVote>()?
-        for row in rows {
-            emit_row(mut out, LogicalRow { entity: "vote", actor: row.member, target: row.story, value: "up" })
+    // At the protocol ceiling each member has at most 190 distinct votes.
+    // Use small member ranges so even a full offer has a bounded sort.
+    let members = sql"SELECT COUNT(*) FROM members".scalar<i64>()?
+    if members < 1 || members > 10_000 ||
+        sql"SELECT COUNT(*) FROM votes WHERE member<1 OR member>$members".scalar<i64>()? != 0 { fail .Usage }
+    low = 0
+    while low < members {
+        let high = std.num.min(low + 100, members)
+        offset = 0
+        loop {
+            let rows = sql"SELECT member,story FROM votes WHERE member>$low AND member<=$high
+                ORDER BY story,member LIMIT 4096 OFFSET $offset".query_as<SavedVote>()?
+            for row in rows {
+                emit_row(mut out, LogicalRow { entity: "vote", actor: row.member, target: row.story, value: "up" })
+            }
+            if rows.len() < 4096 { break }
+            offset += 4096
         }
-        if rows.len() < 4096 { break }
-        offset += 4096
+        low = high
     }
     move out
 }

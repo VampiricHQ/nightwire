@@ -82,6 +82,20 @@ The [SQL exporter](app/export.blood) and [MongoDB exporter](mongo/export.blood) 
 
 Expect 1,100 rows immediately after a quick import. In the first 100-action block with seed 1729, two simultaneous submissions share one vote key. Expect 19 votes on story 42, 10 new replies and 1,129 rows after reopening. Compare the complete records by logical identity, including each reply's parent and every score. Counts alone cannot show which member voted or whether a reply appeared on the right story.
 
+### Check the large export
+
+With 200,000 starting comments, sorting the whole table before applying `LIMIT` exceeds the Hemocortex intermediate row budget. The SQL exporter now bounds each comment query to a range of 4,096 IDs. It checks the stored counter, every ID in each range and any records outside those ranges. Votes are read in groups of 100 members. All queries still run in a single read transaction. The exporter never fills gaps from the fixture or changes the database limits.
+
+To exercise a fresh embedded import and reopen using both fixture sizes, generate the quick inputs above, then run from the app root.
+
+```sh
+"$trial/inputs" --fixture nightwire scored > "$trial/nightwire-scored.csv"
+NIGHTWIRE_BENCH_INPUTS="$trial" NIGHTWIRE_BENCH_SCORED="$trial/nightwire-scored.csv" \
+  BLOOD_NO_VERDICT_CACHE=1 blood run benchmark/build/main.blood -- --test
+```
+
+The larger test expects 260,000 rows before the first timed request. It checks both sides of a page boundary and the last root. The quick test also moves the comment counter behind the saved rows and removes a reply to verify that both discrepancies stop the export.
+
 ## Storage and transaction rules
 
 - SQL stores stories and comments by `(space,id)`, votes by `(space,story,member)` and replies under a composite foreign key to the parent in the same story. The extra `trial_rank(space,points,id)` and existing `reply_order(space,story,parent,id)` indexes support the read paths. `trial_writer` reserves a comment ID in the transaction that inserts it. A replay leaves both the vote and score unchanged.

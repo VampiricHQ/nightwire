@@ -149,6 +149,14 @@ priv fn final_rows() needs { sql.Db, std.sys.Clock, std.r#test.Asserts } fails {
         }
     }
     assert votes == 19 && replies == 10
+    // A smaller counter must never hide an acknowledged reply from the export.
+    assert sql"UPDATE trial_writer SET last_comment=809 WHERE space=$TRIAL_BOARD".exec()? == 1
+    assert (try saved_rows()) is .Err(.Usage)
+    assert sql"UPDATE trial_writer SET last_comment=810 WHERE space=$TRIAL_BOARD".exec()? == 1
+    assert sql"DELETE FROM comments WHERE id=810 AND space=$TRIAL_BOARD".exec()? == 1
+    assert (try saved_rows()) is .Err(.Usage)
+    assert sql"UPDATE trial_writer SET last_comment=809 WHERE space=$TRIAL_BOARD".exec()? == 1
+    let _ = saved_rows()?
     let _ = sql"INSERT INTO spaces(id,expires) VALUES (42,1000)".exec()?
     assert (try saved_rows()) is .Err(.Usage)
 }
@@ -187,5 +195,28 @@ test "protocol v3 first quick block uses the actual roster, protected forms and 
             checked += 1
         }
         assert checked == 2
+    }
+}
+
+@timeout(ms: 390_000)
+test "protocol v3 scored export reopens all 200000 roots without sorting them together" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live } {
+        let csv = std.sys.Env.var("NIGHTWIRE_BENCH_SCORED") ?? ""
+        if csv.is_empty() { std.r#test.skip("set NIGHTWIRE_BENCH_SCORED to nightwire-scored.csv") }
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let file = dir.join("trial.hcx")?
+        provide { vamp_hemocortex.Open(file) } { let _ = sql.migrate(migrations())? }
+        import_trial(file, csv, dir.join("roster.jsonl")?)?
+        provide { vamp_hemocortex.Open(file) } {
+            let snapshot = saved_rows()?.into_str_lossy()
+            let lines = snapshot.trim().split("\n")
+            assert lines.len() == 260_000
+            for i in [1u64, 4096, 4097, 100_000, 100_001, 200_000] {
+                let row = std.json.decode<LogicalRow>(lines[59_999 + i]) ?? fail sql.Error.Decode
+                assert row.entity == "comment" && row.id == i.to_i64() && row.value == "Comment $i"
+            }
+        }
     }
 }
