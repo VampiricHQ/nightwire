@@ -1,0 +1,172 @@
+namespace nightwire
+
+// Pin the exact bytes of the two logical fixtures. This also fixes row order,
+// member timestamps, actor distribution and the sole CSV field with a comma.
+priv const QUICK: str = "53eb146d2a1e751c23620806362c2923b0e6b5152b0f40fa12f7486eac27208d"
+priv const SCORED: str = "f85573651e97fa2349473353c64d5bdda3ee218bc0a93d3589de115ca8233520"
+
+priv struct Trial { members: u64, stories: u64, lines: Vec<str> }
+
+priv fn fixture(path: str) -> Trial needs { std.sys.Fs } fails { sql.Error } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 16_777_216) ?? fail sql.Error.Usage
+    let sha = std.crypto.Sha256.new()
+    sha.update(data.view_of())
+    let hash = std.enc.hex_str(sha.finish())
+    if hash != QUICK && hash != SCORED { fail .Usage }
+    let members = if hash == QUICK { 100u64 } else { 10_000u64 }
+    let stories = if hash == QUICK { 200u64 } else { 50_000u64 }
+    let csv = data.to_str() ?? fail sql.Error.Usage
+    let lines = csv.split("\n")
+    if lines.len() != members + stories * 5 + 2 || !lines[lines.len()-1].is_empty() ||
+        lines[0] != "entity,id,actor,target,created_s,value,detail" { fail .Usage }
+    Trial { members, stories, lines: move lines }
+}
+
+priv fn integer(value: str) -> i64 fails { sql.Error } {
+    std.num.parse_i64(value) ?? fail sql.Error.Usage
+}
+
+priv fn insert_rows(lines: [str], entity: str) needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<sql.Query> = []
+    for line in lines {
+        let fields = line.split(",")
+        if fields.len() < 7 || fields[0] != entity { fail .Usage }
+        let id = integer(fields[1])?
+        let created = integer(fields[4])?
+        if entity == "member" {
+            let name = fields[5]
+            let age = integer(fields[6])?
+            if id == 11 || id == 22 || id == 33 {
+                // The normal migration owns Mira, Sol and Ren.
+                if sql"UPDATE members SET age_years=$age,created_s=$created WHERE id=$id AND name=$name".exec()? != 1 {
+                    fail .Decode
+                }
+            } else { rows.push(sql"($id,$name,$age,$created)") }
+        } else if entity == "story" {
+            let author = integer(fields[2])?
+            let title = if fields.len() == 8 {
+                let left = fields[5].strip_prefix("\"") ?? fail sql.Error.Usage
+                let right = fields[6].strip_suffix("\"") ?? fail sql.Error.Usage
+                "$left,$right"
+            } else { fields[5].clone() }
+            let url = fields[fields.len() - 1]
+            rows.push(sql"($TRIAL_BOARD,$id,$author,$title,$url,$created)")
+        } else if entity == "comment" {
+            let author = integer(fields[2])?
+            let story = integer(fields[3])?
+            let body = fields[5]
+            if fields[6] != "0" { fail .Usage }
+            rows.push(sql"($TRIAL_BOARD,$story,$id,NULL,$author,$body,0,$created)")
+        } else { fail .Usage }
+    }
+    if rows.is_empty() { return }
+    let values = sql.join_queries(rows, ",")
+    let n = if entity == "member" {
+        sql"INSERT INTO members(id,name,age_years,created_s) VALUES $values".exec()?
+    } else if entity == "story" {
+        sql"INSERT INTO stories(space,id,author,title,url,created_s) VALUES $values".exec()?
+    } else {
+        sql"INSERT INTO comments(space,story,id,parent,author,body,depth,created_s) VALUES $values".exec()?
+    }
+    if n != rows.len().to_i64() { fail .Decode }
+}
+
+priv fn insert_section(lines: [str], entity: str) needs { sql.Db } fails { sql.Error } {
+    // Cap transaction size independently of provider and keep statements
+    // below the server's parameter limit even for the full scored file.
+    let at = 0u64
+    while at < lines.len() {
+        let end = std.num.min(lines.len(), at + 8192)
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                let pos = at
+                while pos < end {
+                    let next = std.num.min(pos + 128, end)
+                    insert_rows(lines[pos..next], entity)?
+                    pos = next
+                }
+            }
+        })?
+        at = end
+    }
+}
+
+priv fn load_board(input: Trial, fd: std.os.Fd, postgres: bool)
+    needs { sql.Db, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    if !schema_ready(postgres)? { fail .Usage }
+    let expires = std.sys.Clock.wall().ns / 1_000_000_000 + 86_400
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } { begin_trial(expires)? }
+    })?
+    let stories = 1 + input.members
+    let comments = stories + input.stories
+    insert_section(input.lines[1..stories], "member")?
+    insert_section(input.lines[stories..comments], "story")?
+    insert_section(input.lines[comments..(input.lines.len()-1)], "comment")?
+    let first = 1i64
+    while first <= input.members.to_i64() {
+        let last = std.num.min(input.members.to_i64(), first + 127)
+        let lanes = provision(first, last, expires)?
+        let batch = std.bytes.Bytes.new()
+        for lane in lanes { batch.push_str("${std.json.encode(lane)}\n") }
+        std.sys.Fs.write_all(fd, batch.view_of()) ?? fail sql.Error.Connection
+        first = last + 1
+    }
+    std.sys.Fs.sync(fd, .Stable) ?? fail sql.Error.Connection
+    if sql"SELECT COUNT(*) FROM members".scalar<i64>()? != input.members.to_i64() ||
+        sql"SELECT COUNT(*) FROM visits".scalar<i64>()? != 2 * input.members.to_i64() ||
+        sql"SELECT COUNT(*) FROM stories".scalar<i64>()? != input.stories.to_i64() ||
+        sql"SELECT COUNT(*) FROM votes".scalar<i64>()? != 0 { fail .Decode }
+    // Count each band's roots independently, with at most 50,000 rows
+    // staged by any one aggregate, including on the scored fixture.
+    let roots = input.stories.to_i64() * 4
+    let low = 0i64
+    while low < roots {
+        let high = std.num.min(roots, low + 50_000)
+        if sql"SELECT COUNT(*) FROM comments WHERE id>$low AND id<=$high AND parent IS NULL AND depth=0".scalar<i64>()? != high - low {
+            fail .Decode
+        }
+        low = high
+    }
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } { finish_trial(expires, roots)? }
+    })?
+}
+
+priv fn import_trial(path: str, csv: str, roster: str)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots }
+    fails { sql.Error, std.sys.IoError } {
+    let input = fixture(csv)?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(roster), .CreateNew, 384)?
+    let keep = false
+    defer {
+        std.sys.Fs.close_quiet(move fd)
+        if !keep { let _ = try std.sys.Fs.remove(roster) }
+    }
+    if std.sys.Fs.stat_fd(fd)?.mode & 511 != 384 { fail sql.Error.Usage }
+    if path.starts_with("pg:") {
+        let pool = pg_config(path)?
+        provide { sql.pg.Open(pool) } { load_board(input, fd, true)? }
+    } else if vamp_hemocortex.selected(path) {
+        provide { vamp_hemocortex.Open(path) } { load_board(input, fd, false)? }
+    } else {
+        provide { sql.sqlite.Open(path, .{}) } { load_board(input, fd, false)? }
+    }
+    keep = true
+}
+
+priv fn import_command(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if args.len() != 7 || args[1] != "--database" || args[3] != "--fixture" || args[5] != "--roster" ||
+        !args[4].starts_with("/") || !args[6].starts_with("/") ||
+        (try boot_options(["db","prepare","--database",args[2].clone()])) is .Err(_) {
+        return report(2, "usage: bench-import --database TARGET --fixture ABSCSV --roster ABSFILE")?
+    }
+    try {
+        import_trial(args[2], args[4], args[6])?
+        0
+    } catch {
+        _ => report(1, "benchmark import failed, discard the disposable target")?,
+    }
+}

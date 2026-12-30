@@ -1,0 +1,67 @@
+namespace nightwire
+
+// Stable actors and one private fixture per trial. Read all parts of the
+// ranked card or discussion from one snapshot, including the viewer's vote.
+priv fn trial_page(req: http.Request, action: str, viewer: Viewer, postgres: bool) -> http.Response
+    needs { sql.Db } fails { sql.Error } {
+    sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> http.Response {
+        provide { sql.InTx(tx.id()) } {
+            if postgres { let _ = sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ".exec()? }
+            view_page(req, action, viewer)?
+        }
+    })?
+}
+
+// The app's write transaction encloses both the unique vote and its score.
+// ON CONFLICT DO NOTHING reports zero rows for a replay.
+priv fn award_vote(viewer: Viewer, story: i64) needs { sql.Db } fails { sql.Error } {
+    let changed = cast_vote(viewer, story)?
+    if changed == 0 { return }
+    if changed != 1 ||
+        sql"UPDATE stories SET points=points+1 WHERE space=${viewer.space} AND id=$story".exec()? != 1 {
+        fail .Decode
+    }
+}
+
+// Advance this row under the same writer lock as the parent validation and
+// insert. An aborted reply rolls the allocation back with the insert.
+priv fn allocate_comment(space: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    if sql"UPDATE trial_writer SET last_comment=last_comment+1 WHERE space=$space".exec()? != 1 { fail .Decode }
+    sql"SELECT last_comment FROM trial_writer WHERE space=$space".scalar<i64>()?
+}
+
+@derive(sql.Row)
+priv struct TrialStory { id: i64, title: str, url: str, author: i64, points: i64 }
+
+priv fn visible_story(viewer: Viewer, id: i64, offset: i64 = 0) -> Option<Story>
+    needs { sql.Db } fails { sql.Error } {
+    if viewer.shared || viewer.space != TRIAL_BOARD || offset < 0 || id < 0 { return .None }
+    let space = viewer.space
+    let story = if id != 0 { id } else {
+        sql"SELECT id FROM stories WHERE space=$space ORDER BY points DESC,id ASC LIMIT 1 OFFSET $offset"
+            .scalar_opt<i64>()? ?? return .None
+    }
+    let row = sql"SELECT id,title,url,author,points FROM stories WHERE space=$space AND id=$story"
+        .query_opt<TrialStory>()? ?? return .None
+    let author = sql"SELECT name FROM members WHERE id=${row.author}".scalar<str>()?
+    let votes = sql"SELECT COUNT(*) FROM votes WHERE space=$space AND story=$story AND member=${viewer.member}".scalar<i64>()?
+    let replies = sql"SELECT COUNT(*) FROM comments WHERE space=$space AND story=$story".scalar<i64>()?
+    .Some(Story { id: row.id, title: row.title.clone(), url: row.url.clone(), author, author_id: row.author,
+                  points: row.points, replies, voted: votes == 1 })
+}
+
+@derive(sql.Row)
+priv struct TrialComment { id: i64, parent: Option<i64>, author: i64, body: str, depth: i64 }
+
+priv fn visible_comments(viewer: Viewer, story: i64) -> Vec<Comment> needs { sql.Db } fails { sql.Error } {
+    if viewer.shared || viewer.space != TRIAL_BOARD { fail .NotFound }
+    let rows = sql"SELECT id,parent,author,body,depth FROM comments
+        WHERE space=${viewer.space} AND story=$story ORDER BY id".query_as<TrialComment>()?
+    let result: Vec<Comment> = []
+    for row in rows {
+        let author = sql"SELECT name FROM members WHERE id=${row.author}".scalar<str>()?
+        result.push(Comment { id: row.id, parent: row.parent, author, author_id: row.author,
+                              body: row.body.clone(), depth: row.depth })
+    }
+    move result
+}

@@ -1,0 +1,73 @@
+namespace nightwire
+
+// Positive private IDs remain distinct from this single trial namespace.
+// Every imported session still resolves via the app's visit_for and member FK.
+priv const TRIAL_BOARD: i64 = 1_000_000_000
+
+priv fn bench_command(args: [str]) -> bool {
+    if args.is_empty() { return false }
+    if args[0] == "server" {
+        for arg in args { if arg == "--editor" { return false } }
+        return true
+    }
+    args[0] == "bench-import" || (args.len() >= 2 && args[0] == "db" && args[1] == "prepare")
+}
+
+priv fn bench_action(name: str) -> bool {
+    name == "front" || name == "page" || name == "story" || name == "submit" ||
+        name == "vote" || name == "comment"
+}
+
+priv fn trial_space(visit: Visit, now: i64, shared: bool) -> i64 fails { sql.Error } {
+    if shared || visit.shared != 0 || visit.expires <= now { fail .NotFound }
+    TRIAL_BOARD
+}
+
+// Only a completely imported board has the cycle marker. Demo rotations,
+// anonymous provisioning, character changes and resets do not run in a trial.
+priv fn trial_ready() -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    sql"SELECT COUNT(*) FROM demo_cycles WHERE slot=$TRIAL_BOARD AND deadline>$now".scalar<i64>()? == 1
+}
+
+priv fn begin_trial(expires: i64) needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT COUNT(*) FROM members".scalar<i64>()? != 3 ||
+       sql"SELECT COUNT(*) FROM visits".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM spaces".scalar<i64>()? != 0 ||
+       sql"SELECT COUNT(*) FROM demo_cycles".scalar<i64>()? != 0 { fail .Usage }
+    // Keep the fixture age and timestamp data unavailable in public demo DDL.
+    let _ = sql"ALTER TABLE members ADD COLUMN age_years BIGINT".exec()?
+    let _ = sql"ALTER TABLE members ADD COLUMN created_s BIGINT".exec()?
+    let _ = sql"ALTER TABLE stories ADD COLUMN created_s BIGINT".exec()?
+    let _ = sql"ALTER TABLE stories ADD COLUMN points BIGINT NOT NULL DEFAULT 0".exec()?
+    let _ = sql"CREATE INDEX trial_rank ON stories(space, points, id)".exec()?
+    let _ = sql"ALTER TABLE comments ADD COLUMN created_s BIGINT".exec()?
+    let _ = sql"CREATE TABLE trial_writer (space BIGINT PRIMARY KEY, last_comment BIGINT NOT NULL)".exec()?
+    let _ = sql"INSERT INTO spaces(id,expires) VALUES ($TRIAL_BOARD,$expires)".exec()?
+}
+
+priv fn finish_trial(expires: i64, last: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO trial_writer(space,last_comment) VALUES ($TRIAL_BOARD,$last)".exec()?
+    install_cycle(TRIAL_BOARD, expires)?
+}
+
+@derive(std.Json)
+priv struct Lane { actor: i64, lane: i64, cookie: str }
+
+priv fn provision(first: i64, last: i64, expires: i64) -> Vec<Lane>
+    needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let lanes: Vec<Lane> = []
+    let records: Vec<sql.Query> = []
+    for actor in first..(last + 1) {
+        for lane in [0i64, 1i64] {
+            let cookie = nonce()?
+            let proof = nonce()?
+            records.push(sql"($cookie,$proof,$actor,$expires)")
+            lanes.push(Lane { actor, lane, cookie: move cookie })
+        }
+    }
+    let values = sql.join_queries(records, ",")
+    let n = sql"INSERT INTO visits(token,proof,actor,expires) VALUES $values".exec()?
+    if n != lanes.len().to_i64() { fail .Decode }
+    move lanes
+}

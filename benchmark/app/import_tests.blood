@@ -1,0 +1,162 @@
+namespace nightwire
+
+priv fn trial_get(cookie: str, path: str) -> str needs { http.App, std.r#test.Asserts } {
+    let res = http.call(.Get, path, "Cookie: nw=$cookie")
+    assert res.status == 200 && res.header("Set-Cookie") is .None
+    std.bytes.to_str(res.body.as_bytes()) ?? ""
+}
+
+priv fn trial_post(cookie: str, path: str, proof: str, extra: str = "") -> http.Response needs { http.App } {
+    let headers = "Cookie: nw=$cookie\r\nContent-Type: application/x-www-form-urlencoded"
+    http.call(.Post, path, headers, "proof=$proof$extra")
+}
+
+test "actor sessions share one board but never their form authority" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        assert !trial_ready()?
+        let expires = std.sys.Clock.wall().ns / 1_000_000_000 + 3600
+        begin_trial(expires)?
+        finish_trial(expires, 1)?
+        let stories = [
+            "story,7,33,0,1735689700,A field guide to the bats above our rooftops,https://www.nps.gov/subjects/bats/index.htm",
+            "story,42,11,0,1735689701,\"The Moon, mapped in a year of changing light\",https://science.nasa.gov/moon/",
+        ]
+        insert_rows(stories, "story")?
+        insert_rows(["comment,1,11,42,1735689900,Comment 1,0"], "comment")?
+        let lanes = provision(22, 22, expires)?
+        assert lanes.len() == 2 && lanes[0].actor == 22 && lanes[0].lane == 0 && lanes[1].lane == 1
+        let a = lanes[0].cookie
+        let b = lanes[1].cookie
+        assert a != b && a.len() == 64
+        provide { Application(.{}, app_routes(false)) } {
+            assert http.call(.Get, "/").status == 403
+            assert http.call(.Get, "/", "Cookie: nw=unknown").status == 403
+            let first = trial_get(a, "/page/1")
+            assert first.contains("Reading as Sol") && first.contains("href=\"/stories/7\"")
+            let form = trial_get(a, "/stories/42")
+            assert form.contains("The Moon, mapped") && form.contains("Comment 1")
+            let proof = form.split("name=\"proof\" value=\"")[1].split("\"")[0]
+            let other = trial_get(b, "/submit").split("name=\"proof\" value=\"")[1].split("\"")[0]
+            assert proof != other
+            let vote = "/stories/42/vote"
+            assert trial_post(b, vote, proof).status == 403
+            assert trial_post(a, "/viewer", proof, "&actor=11").status == 403
+            assert trial_post(a, "/reset", proof).status == 403
+            assert trial_post(a, vote, proof).status == 303
+            assert trial_post(b, vote, other).status == 303
+            assert trial_get(b, "/page/1").contains("Upvoted · 1")
+            let fields = "&parent=1&body=Reply+2"
+            assert trial_post(a, "/stories/7/comments", proof, fields).status == 422
+            let response = trial_post(b, "/stories/42/comments", other, fields)
+            assert response.status == 303 && response.header("Location") == .Some("/stories/42#comment-2")
+            assert trial_get(a, "/stories/42").contains("Reply 2")
+        }
+        assert sql"SELECT COUNT(*) FROM votes WHERE story=42 AND member=22".scalar<i64>()? == 1
+        assert sql"SELECT COUNT(*) FROM comments WHERE story=42 AND parent=1 AND depth=1".scalar<i64>()? == 1
+        assert (try begin_trial(expires)) is .Err(_)
+    }
+}
+
+@derive(std.Json)
+priv struct QuickAction {
+    id: u64, race: u64, actor: u64, kind: str, target: u64, method: str,
+    path: str, value: str, form: str, follow: str,
+}
+
+// Serial correctness replay. The external driver owns simultaneous arrivals.
+priv fn quick_block(trace: str, roster: str)
+    needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.r#test.Asserts }
+    fails { std.sys.IoError, sql.Error, std.Malformed } {
+    let sessions = std.sys.Fs.read_text(roster)?.trim().split("\n")
+    assert sessions.len() == 200 && (std.sys.Fs.lstat(roster)?.mode & 511) == 384
+    let lanes: Vec<Lane> = []
+    for line in sessions {
+        let row = std.json.decode<Lane>(line) ?? fail sql.Error.Decode
+        assert row.actor == (lanes.len()/2 + 1).to_i64() && row.lane == (lanes.len()%2).to_i64()
+        lanes.push(move row)
+    }
+    let steps = std.sys.Fs.read_text(trace)?.trim().split("\n")
+    assert steps.len() == 100 && trial_ready()?
+    let voted = false
+    provide { vamp_web.Events.Disabled, WorkerApplication(.{}, app_routes(false)) } {
+        for line in steps {
+            let action = std.json.decode<QuickAction>(line) ?? fail sql.Error.Decode
+            let lane = if action.race != 0 && action.race != action.id { 1u64 } else { 0u64 }
+            let cookie = lanes[2*(action.actor-1)+lane].cookie
+            let actor = match action.actor {
+                11 => "Mira", 22 => "Sol", 33 => "Ren", _ => "Member${action.actor}",
+            }
+            if action.method == "GET" {
+                let page = trial_get(cookie, action.path)
+                let rank = action.target
+                let id = if rank == 1 { if voted { 42u64 } else { 7u64 } }
+                    else if rank == 2 { if voted { 7u64 } else { 42u64 } }
+                    else { rank + 40 }
+                assert page.contains("Reading as $actor") && page.contains("href=\"/stories/$id\"")
+                continue
+            }
+            let form = trial_get(cookie, "/submit")
+            let proof = form.split("name=\"proof\" value=\"")[1].split("\"")[0]
+            let extra = if action.form.is_empty() { "" } else { "&${action.form}" }
+            let response = trial_post(cookie, action.path, proof, extra)
+            assert response.status == 303 && response.header("X-Bench-Calls") is .Some(_) &&
+                response.header("X-Bench-Ns") is .Some(_)
+            let location = response.header("Location") ?? fail sql.Error.Decode
+            let after = trial_get(cookie, action.follow)
+            assert after.contains("Reading as $actor")
+            if action.kind == "vote" {
+                assert location == action.follow && after.contains("Upvoted")
+                voted = true
+            } else {
+                assert location.starts_with("${action.follow}#comment-") && after.contains(action.value)
+            }
+        }
+    }
+}
+
+priv fn final_rows() needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    assert sql"SELECT COUNT(*) FROM votes".scalar<i64>()? == 19
+    assert sql"SELECT points FROM stories WHERE id=42".scalar<i64>()? == 19
+    assert sql"SELECT last_comment FROM trial_writer WHERE space=$TRIAL_BOARD".scalar<i64>()? == 810
+    assert sql"SELECT COUNT(*) FROM votes WHERE member=22 AND story=42".scalar<i64>()? == 1
+    assert sql"SELECT COUNT(*) FROM comments".scalar<i64>()? == 810
+    assert sql"SELECT COUNT(DISTINCT parent) FROM comments WHERE depth=1".scalar<i64>()? == 10
+}
+
+@timeout(ms: 180_000)
+test "protocol v3 first quick block uses the actual roster, protected forms and reopened storage" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live,
+              std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live } {
+        let inputs = std.sys.Env.var("NIGHTWIRE_BENCH_INPUTS") ?? ""
+        if inputs.is_empty() {
+            std.r#test.skip("set NIGHTWIRE_BENCH_INPUTS to the v3 quick fixture directory")
+        }
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let csv = "$inputs/nightwire-quick.csv"
+        let trace = "$inputs/nightwire-quick.jsonl"
+        let checked = 0u64
+        for suffix in ["sqlite3", "hcx"] {
+            let file = dir.join("trial.$suffix")?
+            let roster = dir.join("$suffix.jsonl")?
+            if suffix == "sqlite3" {
+                provide { sql.sqlite.Open(file, .{}) } { let _ = sql.migrate(migrations())? }
+            } else {
+                provide { vamp_hemocortex.Open(file) } { let _ = sql.migrate(migrations())? }
+            }
+            import_trial(file, csv, roster)?
+            let overwrite: Option<()> = try import_trial(file, csv, roster)
+            assert overwrite is .None
+            if suffix == "sqlite3" {
+                provide { sql.sqlite.Open(file, .{}) } { quick_block(trace, roster)? }
+                provide { sql.sqlite.Open(file, .{}) } { final_rows()? }
+            } else {
+                provide { vamp_hemocortex.Open(file) } { quick_block(trace, roster)? }
+                provide { vamp_hemocortex.Open(file) } { final_rows()? }
+            }
+            checked += 1
+        }
+        assert checked == 2
+    }
+}
