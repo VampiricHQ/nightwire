@@ -5,7 +5,7 @@ Package {
     caps: [.Clock, .Fs, .Stdio, .Net, .Process, .Random, .Scheduler, .Env]
     deps: [
         Dep { name: "vamp_live", source: .Git { url: "https://github.com/VampiricHQ/web.git", rev: "025a6d850575a88abae239790e97b05513556815", path: "framework/live" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
-        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/VampiricHQ/vamp_hemocortex.git", rev: "6f7f7bc57bc3c814ec057a7799df56be6ad95093" }, caps: [.Clock, .Fs, .Net] },
+        Dep { name: "vamp_hemocortex", source: .Git { url: "https://github.com/VampiricHQ/vamp_hemocortex.git", rev: "e440c7b5fa0facdc56bd00320d9c1c233c52d1c5" }, caps: [.Clock, .Fs, .Net] },
         Dep { name: "vamp_public", caps: [] },
         Dep { name: "vamp_web", caps: [] },
         Dep { name: "vamp_server", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
