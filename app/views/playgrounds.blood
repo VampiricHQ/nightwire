@@ -21,6 +21,7 @@ priv fn closed_board(v: Viewer) -> http.Response {
         <main>
           <p>Shared playground · ${v.name}</p>
           <h1>Sharing is off</h1>
+          ${cycle_caption(v.cycle)}
           <form method="post" action="/playground">
             ${hidden(v)}<button name="mode" value="leave">Return to private board</button>
           </form>

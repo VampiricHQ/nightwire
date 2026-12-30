@@ -1,0 +1,12 @@
+namespace nightwire
+
+// Slot -1 allocates non-repeating numbers, 0 is shared, positive slots are
+// private session IDs. The hard session lifetime remains in the original table.
+priv fn cycles_schema(postgres: bool) -> sql.Migration {
+    let n = if postgres { "BIGINT" } else { "INTEGER" }
+    sql.Migration { version: 4, name: "cycles", up: "
+        CREATE TABLE demo_cycles (
+            slot $n PRIMARY KEY, generation $n NOT NULL, deadline $n NOT NULL
+        );
+        CREATE INDEX cycle_due ON demo_cycles(deadline,slot)" }
+}

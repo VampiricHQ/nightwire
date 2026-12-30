@@ -23,7 +23,7 @@ priv fn server_endpoint(mut child: std.sys.IoChild) -> str needs { std.sys.Clock
 }
 
 test "standalone Hemocortex serves Nightwire and preserves the ranked thread after restart" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess,
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks,
               std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live } {
         let dir = std.r#test.TempDir.new()?
         defer dir.close_quiet()
@@ -33,6 +33,7 @@ test "standalone Hemocortex serves Nightwire and preserves the ranked thread aft
         build.timeout_ns = 180_000_000_000
         let result = std.sys.Process.run_status(build)?
         std.r#test.assert_eq(result.stderr, result.status, .Code(0))
+        crash_during_reset(exe, dir.join("replaced.hcx")?)?
         let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
         let moderation = std.sys.command(exe)
         moderation.args = [dir.join("moderation.hcx")?, "0"]

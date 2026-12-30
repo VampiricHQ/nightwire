@@ -63,6 +63,33 @@ The daily board changes at midnight UTC. A new shared board clears the
 previous board’s moderation state. A visible reply whose parent is hidden
 appears as a top-level reply.
 
+## Reset schedule
+
+A private board resets after 12 hours. The two original stories return
+with zero votes and comments. The session ends after 24 hours. The daily
+shared board changes at midnight UTC. Active guests remain on the shared
+board. Stories, votes, replies, reports and blocks expire together.
+
+The [generation ledger](db/migrate/004_cycles.blood) and MySQL step 11
+store a separate deadline for each private session and the shared room.
+On upgrade, the server starts the new private schedule within each existing
+session's remaining lifetime. The interface shows the next reset in UTC.
+A manual reset starts a fresh private generation without extending the
+deadline. It cannot clear a shared room or another visitor's sandbox.
+
+The [cleanup worker](app/jobs/expire_demos.blood) runs on demand before
+application and operator requests. Deadlines come from the server clock.
+An idle server does no background work. The next request handles due
+changes under one database write lock before displaying data. A reset
+rotates form proofs and assigns a new generation. Responses use no-store
+and there is no page cache. Reload an old tab if a form is rejected.
+
+The [lifecycle tests](test/demo_lifecycle_tests.blood) advance a test clock,
+race two cleanup workers, reopen the database and verify that the other
+generation survives each reset. The [standalone suite](test/standalone_tests.blood)
+also kills its disposable database child with a reset transaction still open,
+then restarts it using the same journal.
+
 ## Shared limits
 
 - Six stories or replies combined per guest per window.

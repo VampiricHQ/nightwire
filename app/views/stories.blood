@@ -14,6 +14,7 @@ priv fn sidebar(v: Viewer) -> html.Html {
         <aside>
           <p class="kicker">Shared playground</p>
           <h2>${v.name}</h2>
+          ${cycle_caption(v.cycle)}
           <p>Anyone in this room can see your links, votes and comments. The board resets at midnight UTC.</p>
           <form method="post" action="/playground">$auth
             <button class="outline" name="mode" value="leave">Return to private board</button>
@@ -43,12 +44,13 @@ priv fn sidebar(v: Viewer) -> html.Html {
     <aside>
       <p class="kicker">Private sandbox</p>
       <h2>Reading as ${v.name}</h2>
+      ${cycle_caption(v.cycle)}
       <p>Change seats to see both sides of a conversation. Only you can see this board.</p>
       <form method="post" action="/viewer" class="characters">$auth $accounts</form>
       $button
       <details class="reset">
         <summary>Reset private board</summary>
-        <p>Your links, votes and replies expire after 24 hours. Clear them now?</p>
+        <p>Clear your private links, votes and replies now?</p>
         <form action="/reset" method="post">$auth <button class="outline">Reset now</button></form>
       </details>
     </aside>

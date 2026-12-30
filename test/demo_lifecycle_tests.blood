@@ -1,0 +1,264 @@
+namespace nightwire
+
+test "D03 private reload replaces only the expired fixture and refuses its stale controls" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let _ = sql.migrate(migrations())?
+        let a = new_jar()
+        let b = new_jar()
+        let home = read_page(a, "/")
+        assert home.contains("Next reset") && home.contains("generation")
+        let stale = rendered(home, "/reset")
+        let _ = follow(b, stale, 403)
+        std.sys.Clock.Test.advance(std.time.seconds(43200))
+        let _ = follow(a, stale, 403)
+        let replacement = read_page(a, "/")
+        assert replacement.contains("Next reset") && replacement != home
+        let _ = follow(a, stale, 403)
+        assert sql"SELECT COUNT(*) FROM demo_cycles WHERE slot>0".scalar<i64>()? == 2
+    }
+}
+
+priv fn write_private(jar: VisitorJar) -> Submission needs { http.App, std.r#test.Asserts } {
+    let home = read_page(jar, "/")
+    let _ = follow(jar, rendered(home, "/stories/7/vote"))
+    rendered(read_page(jar, "/stories/42"), "/stories/42/vote")
+}
+
+priv fn write_shared(first: VisitorJar, second: VisitorJar) -> Submission needs { http.App, std.r#test.Asserts } {
+    for jar in [first.clone(), second.clone()] {
+        let _ = follow(jar, rendered(read_page(jar, "/"), "/playground", "mode", "join"))
+    }
+    let form = rendered(read_page(first, "/stories/7"), "/stories/7/comments", "", "", .{ parent: "0", comment: "One reply" })
+    let _ = follow(first, form)
+    form
+}
+
+priv fn verify_private(changed: bool) needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    assert sql"SELECT COUNT(*) FROM stories WHERE space=1 AND id IN (7,42)".scalar<i64>()? == 2
+    assert sql"SELECT COUNT(*) FROM votes WHERE space=1".scalar<i64>()? == (if changed { 1 } else { 0 })
+}
+
+priv fn verify_shared_data(changed: bool) needs { sql.Db, std.r#test.Asserts } fails { sql.Error } {
+    assert sql"SELECT COUNT(*) FROM stories WHERE space<0".scalar<i64>()? == 2
+    assert sql"SELECT COUNT(*) FROM comments WHERE space<0".scalar<i64>()? == (if changed { 1 } else { 0 })
+}
+
+
+priv struct Lifecycle {
+    private_jar: VisitorJar, first: VisitorJar, second: VisitorJar,
+    private_write: Submission, shared_write: Submission,
+    private_cycle: DemoCycle, shared_cycle: DemoCycle,
+}
+
+priv fn cleanup_worker(stamp: i64, waiting: std.sync.Channel<bool>, go: std.sync.Channel<bool>)
+    -> i64 needs { sql.Db, std.sys.Clock, std.sys.Random } {
+    let _ = waiting.send(true)
+    if !(go.recv_timeout(5_000_000_000) is .Ok(true)) { return -1 }
+    for _ in 0..100 {
+        let attempt = try expire_demos(stamp)
+        match attempt {
+            .Ok(count) => return count,
+            .Err(.Busy) => std.time.sleep(std.time.millis(10)),
+            .Err(_) => return -2,
+        }
+    }
+    -3
+}
+
+priv fn worker_connection(target: str, stamp: i64, waiting: std.sync.Channel<bool>, go: std.sync.Channel<bool>)
+    -> i64 needs { sql.Db, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { sql.Error } {
+    if target.starts_with("hc://") {
+        provide { vamp_hemocortex.Open(target) } { return cleanup_worker(stamp, waiting, go) }
+    }
+    cleanup_worker(stamp, waiting, go)
+}
+
+priv fn race_expiry(target: str, stamp: i64)
+    needs { sql.Db, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.r#test.Asserts }
+    fails { sql.Error } {
+    let waiting = std.sync.Channel.new<bool>(2)
+    let go = std.sync.Channel.new<bool>(2)
+    defer waiting.release()
+    defer go.release()
+    scope {
+        let left = fork { worker_connection(target, stamp, waiting, go) ?? -4 }
+        let right = fork { worker_connection(target, stamp, waiting, go) ?? -4 }
+        let first = waiting.recv_timeout(5_000_000_000)
+        let second = waiting.recv_timeout(5_000_000_000)
+        let _ = go.send(true)
+        let _ = go.send(true)
+        let a = std.tasks.Task.join_ok(move left)
+        let b = std.tasks.Task.join_ok(move right)
+        assert first is .Ok(true) && second is .Ok(true)
+        assert (a == 1 && b == 0) || (a == 0 && b == 1)
+    }
+    assert expire_demos(stamp)? == 0
+}
+
+priv fn prepare_lifecycle(target: str) -> Lifecycle
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.r#test.Asserts }
+    fails { sql.Error } {
+    provide { vamp_hemocortex.Open(target) } {
+        let _ = sql.migrate(migrations())?
+        for query in seed_app() { let _ = query.exec()? }
+        provide { std.sys.Clock.Test, Application(.{ playground: true }, app_routes(false)) } {
+            std.sys.Clock.Test.advance(std.time.seconds(EPOCH + 21_600))
+            let private_jar = new_jar()
+            let private_cycle = demo_cycle(1)?
+            std.sys.Clock.Test.advance(std.time.seconds(FIXTURE_SECONDS - 5))
+            let private_write = write_private(private_jar)
+            let first = new_jar()
+            let second = new_jar()
+            let shared_write = write_shared(first, second)
+            let shared_cycle = demo_cycle(0)?
+            assert shared_cycle.deadline > private_cycle.deadline
+            Lifecycle { private_jar, first, second, private_write, shared_write, private_cycle, shared_cycle }
+        }
+    }
+}
+
+priv fn verify_lifecycle(target: str, fixture: Lifecycle)
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Net, std.sys.Poll, std.r#test.Asserts }
+    fails { sql.Error } {
+    let private_at = fixture.private_cycle.deadline + 1
+    let shared_at = fixture.shared_cycle.deadline + 1
+    provide { vamp_hemocortex.Open(target) } {
+        verify_private(true)?
+        verify_shared_data(true)?
+        // Abort after all replacements, before the transaction commits.
+        let stopped = try sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                assert cleanup_locked(private_at)? == 1
+                verify_private(false)?
+                fail sql.Error.Transaction
+            }
+        })
+        assert stopped is .Err(.Transaction)
+    }
+    provide { vamp_hemocortex.Open(target) } {
+        verify_private(true)?
+        verify_shared_data(true)?
+        assert demo_cycle(1)?.generation == fixture.private_cycle.generation
+        race_expiry(target, private_at)?
+        assert demo_cycle(1)?.generation > fixture.private_cycle.generation
+        assert demo_cycle(0)?.generation == fixture.shared_cycle.generation
+        verify_private(false)?
+        verify_shared_data(true)?
+        provide { std.sys.Clock.Test, Application(.{ playground: true }, app_routes(false)) } {
+            std.sys.Clock.Test.advance(std.time.seconds(private_at))
+            let _ = follow(fixture.private_jar, fixture.private_write, 403)
+            let _ = write_private(fixture.private_jar)
+            assert read_page(fixture.second, "/stories/7").contains("One reply")
+        }
+    }
+    provide { vamp_hemocortex.Open(target) } {
+        let generation = demo_cycle(1)?.generation
+        assert expire_demos(private_at)? == 0
+        race_expiry(target, shared_at)?
+        assert demo_cycle(1)?.generation == generation
+        assert demo_cycle(0)?.generation > fixture.shared_cycle.generation
+        verify_private(true)?
+        verify_shared_data(false)?
+        provide { std.sys.Clock.Test, Application(.{ playground: true }, app_routes(false)) } {
+            std.sys.Clock.Test.advance(std.time.seconds(shared_at))
+            let _ = follow(fixture.first, fixture.shared_write, 403)
+            let _ = follow(fixture.private_jar, fixture.private_write, 403)
+            verify_private(true)?
+            verify_shared_data(false)?
+        }
+    }
+    provide { vamp_hemocortex.Open(target) } {
+        assert expire_demos(shared_at)? == 0
+        verify_private(true)?
+        verify_shared_data(false)?
+    }
+}
+
+test "D03 embedded restart, rollback and two workers preserve the other generation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live,
+              std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("cycles.hcx")?
+        let fixture = prepare_lifecycle(path)?
+        verify_lifecycle(path, fixture)?
+    }
+}
+
+
+// Use the test's own child process. Kill it after replacing records and the
+// generation marker in one open transaction, before any commit is sent.
+priv fn crash_during_reset(binary: str, path: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks, std.r#test.Asserts }
+    fails { std.sys.IoError, std.os.Errno, sql.Error } {
+    let cmd = std.sys.command(binary)
+    cmd.args = [path.clone(), "0"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    defer child.abort()
+    let target = server_endpoint(mut child)?
+    let fixture = prepare_lifecycle(target)?
+    provide { vamp_hemocortex.Open(target) } {
+        let tx = sql.Db.begin(.Immediate)?
+        provide { sql.InTx(tx) } {
+            assert cleanup_locked(fixture.private_cycle.deadline + 1)? == 1
+            verify_private(false)?
+            verify_shared_data(true)?
+        }
+        std.sys.Process.kill(child.pid().to_u64(), std.sys.SIGKILL)?
+        let ended = child.wait_within(5_000_000_000)?
+        assert ended is .Some && ended != .Some(.Code(0))
+    }
+    let second = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    defer second.abort()
+    let restored = server_endpoint(mut second)?
+    verify_lifecycle(restored, fixture)?
+    std.sys.Process.kill(second.pid().to_u64(), std.os.SIGTERM)?
+    assert second.wait_within(5_000_000_000)? == .Some(.Code(0))
+}
+
+test "D03 manual reset replaces one generation and leaves its scheduled deadline unchanged" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, sql.sqlite.Memory, Application(.{}, app_routes(false)) } {
+        std.sys.Clock.Test.advance(std.time.seconds(EPOCH))
+        let _ = sql.migrate(migrations())?
+        let first = new_jar()
+        let second = new_jar()
+        let touched = write_private(first)
+        let before = demo_cycle(1)?
+        let survivor = demo_cycle(2)?
+        let reset = rendered(read_page(first, "/"), "/reset")
+        let _ = follow(second, reset, 403)
+        let _ = follow(first, reset)
+        let _ = follow(first, reset, 403)
+        let _ = follow(first, touched, 403)
+        let after = demo_cycle(1)?
+        assert after.generation > before.generation && after.deadline == before.deadline
+        assert demo_cycle(2)?.generation == survivor.generation
+        verify_private(false)?
+    }
+}
+
+test "D03 migration keeps live assignments and honors the original session cutoff" {
+    provide { std.sys.Random.Live, std.sys.Clock.Test, sql.sqlite.Memory } {
+        let plan = migrations()
+        assert sql.migrate([plan[0].clone(), plan[1].clone(), plan[2].clone()])? == 3
+        for query in seed_app() { let _ = query.exec()? }
+        let deadline = EPOCH + 120
+        let key = nonce()?
+        let proof = nonce()?
+        let _ = sql"INSERT INTO visits(id,token,proof,actor,expires) VALUES (1,$key,$proof,11,$deadline)".exec()?
+        seed_board(1, deadline)?
+        let _ = sql"INSERT INTO votes(space,story,member) VALUES (1,7,11)".exec()?
+        assert sql.migrate(plan)? == 1
+        assert expire_demos(EPOCH)? == 0
+        let original = demo_cycle(1)?
+        assert original.deadline == deadline
+        assert expire_demos(deadline - 1)? == 0
+        assert demo_cycle(1)?.generation == original.generation
+        assert sql"SELECT COUNT(*) FROM votes WHERE space=1 AND story=7 AND member=11".scalar<i64>()? == 1
+        assert expire_demos(deadline)? == 1
+        assert expire_demos(deadline)? == 0
+        assert sql"SELECT COUNT(*) FROM votes WHERE space=1 AND story=7 AND member=11".scalar<i64>()? == 0
+        assert sql"SELECT COUNT(*) FROM demo_cycles WHERE slot>0".scalar<i64>()? == 0
+    }
+}

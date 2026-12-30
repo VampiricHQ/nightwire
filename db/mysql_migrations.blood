@@ -104,6 +104,13 @@ priv fn mysql_steps() -> Vec<sql.Migration> {
   PRIMARY KEY (`ticket`),
   UNIQUE KEY `reported` (`room`,`kind`,`item`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
+        sql.Migration { version: 11, name: "demo_cycles", up: "CREATE TABLE `demo_cycles` (
+  `slot` bigint NOT NULL,
+  `generation` bigint NOT NULL,
+  `deadline` bigint NOT NULL,
+  PRIMARY KEY (`slot`),
+  KEY `cycle_due` (`deadline`,`slot`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs" },
     ]
 }
 

@@ -94,7 +94,7 @@ priv fn registered_resources() -> Vec<ResourceRoutes> {
     resources.push(ResourceRoutes {
         resource: .{ name: "stories", model: "app/models/story.blood", reader: "stories",
             controller: "app/controllers/stories.blood", view: "app/views/stories.blood",
-            migrations: ["db/migrate/001_members.blood", "db/migrate/002_forum.blood", "db/migrate/003_playground.blood"],
+            migrations: ["db/migrate/001_members.blood", "db/migrate/002_forum.blood", "db/migrate/003_playground.blood", "db/migrate/004_cycles.blood"],
             request_test: "test/stories_tests.blood" },
         endpoints: [
             .{ method: .Get, pattern: "/", name: "front", handler: "stories.index" },

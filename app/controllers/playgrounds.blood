@@ -7,7 +7,7 @@ priv fn operator_digest(raw: str) -> str {
     std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(raw)))
 }
 
-priv fn moderate(req: http.Request, digest: str, postgres: bool) -> http.Response needs { sql.Db } {
+priv fn moderate(req: http.Request, digest: str, postgres: bool) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } {
     let reply = try {
         moderate_request(req, digest, postgres)?
     } catch {
@@ -20,12 +20,13 @@ priv fn moderate(req: http.Request, digest: str, postgres: bool) -> http.Respons
     reply.with_header("Cache-Control", "private, no-store").with_header("X-Frame-Options", "DENY")
 }
 
-priv fn moderate_request(req: http.Request, digest: str, postgres: bool) -> http.Response needs { sql.Db } fails { sql.Error } {
+priv fn moderate_request(req: http.Request, digest: str, postgres: bool) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     if digest.is_empty() { return http.Response.status(404) }
     if req.header("Origin") is .Some || req.header("Cookie") is .Some { return http.Response.status(403) }
     let auth = req.header("Authorization") ?? return http.Response.status(403)
     let secret = auth.strip_prefix("Bearer ") ?? return http.Response.status(403)
     if operator_digest(secret) != digest { return http.Response.status(403) }
+    maintain_demos(std.sys.Clock.wall().ns / 1_000_000_000, postgres)?
     let text = vamp_web.form_text(req.header("Content-Type") ?? "", req.body_bytes()) ?? fail sql.Error.Usage
     let pairs = http.parse_query_pairs(text) ?? fail sql.Error.Usage
     let fields = if pairs.len() == 1 {

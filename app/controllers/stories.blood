@@ -99,6 +99,7 @@ priv fn respond_to_form(req: http.Request, action: str, visit: Visit, now: i64, 
 priv fn dispatch_stories(req: http.Request, action: str, playground: bool, postgres: bool) -> http.Response
     needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
+    maintain_demos(now, postgres)?
     let token = visitor_token(req)
     if req.head.method == .Post {
         // Resolve the character and form proof again under the same write lock as the mutation.
@@ -114,7 +115,7 @@ priv fn dispatch_stories(req: http.Request, action: str, playground: bool, postg
     let fresh = if found is .None { nonce()? } else { "" }
     let visit = match found {
         .Some(value) => value.clone(),
-        .None => create_visit(fresh, now)?,
+        .None => create_visit(fresh, now, postgres)?,
     }
     let open = sharing_open(playground)?
     let v = resolve_viewer(visit, now, open || visit.shared == 1)?

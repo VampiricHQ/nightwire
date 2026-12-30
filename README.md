@@ -4,7 +4,7 @@
 
 A tiny newspaper for the night shift. Submit a link, vote it onto the front page and follow a conversation through nested replies. This server-rendered [Vampiric Web](https://github.com/maplepreneur/vampiric-web) app uses Blood 0.0.24. SQLite is the default. [PostgreSQL 18](POSTGRES.md) is available for local comparisons. The same queries work with [Hemocortex](https://github.com/maplepreneur/hemocortex) embedded or over loopback.
 
-The example runs from this checkout. It includes the Vampiric 0.0.1 web and server packages, a package lock, three migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
+The example runs from this checkout. It includes the Vampiric 0.0.1 web and server packages, a package lock, four migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
 
 [MySQL 8.4](MYSQL.md) is available through the optional comparison executable.
 It also supports the existing database modes. The standard app keeps SQLite as its default.
@@ -18,7 +18,7 @@ vamp db prepare
 vamp server --port 3000 --workers 2
 ```
 
-Open [Nightwire on loopback](http://127.0.0.1:3000/). Preparation installs three members. The first visit creates a private board with two stories. Restart with the same database and browser to revisit your changes. A private board expires 24 hours after creation.
+Open [Nightwire on loopback](http://127.0.0.1:3000/). Preparation installs three members. The first visit creates a private board with two stories. Restart with the same database and browser to revisit your changes. A [private board resets](PLAYGROUND.md#reset-schedule) after 12 hours. Its session ends after 24 hours.
 
 Without the CLI, use the native Blood entry point.
 
@@ -79,7 +79,7 @@ blood build nightwire.main -o tmp/nightwire
 NIGHTWIRE_SHARED=1 tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
 ```
 
-Join the shared board explicitly from two different browser profiles. Each receives a separate fictional identity. Cast a vote in one profile and reload the other. The shared edition changes at midnight UTC. Leaving it restores the private board. Expired records are collected when a new visitor starts a session.
+Join the shared board explicitly from two different browser profiles. Each receives a separate fictional identity. Cast a vote in one profile and reload the other. The shared edition changes at midnight UTC. Leaving it restores the private board. The first application request after a deadline collects expired records.
 
 Shared mode is a local experiment. Use fictional content only. The app limits a board to 200 stories and a story to 100 comments with four reply levels. Use **Report** or **Block reader** on another guest’s contribution. The local operator can pause sharing and review reports. Keep the app on loopback.
 

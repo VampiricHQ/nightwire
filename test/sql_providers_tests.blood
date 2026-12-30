@@ -53,7 +53,7 @@ test "A05 MySQL is explicit and its table ledger rejects different checksums off
     assert (try boot_options(target)) is .Err(_)
     assert boot_options(target, true)?.action == .Prepare
     let steps = mysql_steps()
-    assert steps.len() == 10 && steps[0].name == "members"
+    assert steps.len() == 11 && steps[0].name == "members"
     for i in 0..steps.len() {
         assert steps[i].version == (i + 1).to_i64()
         assert !steps[i].up.contains(";") && steps[i].up.contains("ENGINE=InnoDB")

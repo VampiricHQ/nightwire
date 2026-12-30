@@ -16,6 +16,7 @@ priv struct Viewer {
     proof: str
     shared: bool
     playground: bool
+    cycle: DemoCycle
 }
 
 priv fn nonce() -> str needs { std.sys.Random } fails { sql.Error } {
@@ -31,26 +32,13 @@ priv fn visit_for(token: str, now: i64) -> Option<Visit> needs { sql.Db } fails 
 @derive(Copy, sql.Row)
 priv struct ExpiredGuest { id: i64 }
 
-priv fn create_visit(token: str, now: i64) -> Visit needs { sql.Db, std.sys.Random } fails { sql.Error } {
+priv fn create_visit(token: str, now: i64, postgres: bool = false) -> Visit needs { sql.Db, std.sys.Random } fails { sql.Error } {
     let proof = nonce()?
     let expires = now + 86_400
     sql.tx_write(|mut tx: sql.Tx| -> Visit {
         provide { sql.InTx(tx.id()) } {
-            mysql_writer()?
-            let _ = sql"DELETE FROM spaces WHERE expires <= $now".exec()?
-            let _ = sql"DELETE FROM visits WHERE expires <= $now".exec()?
-            let guests = sql"SELECT m.id FROM members m
-                LEFT JOIN visits v ON v.id + 1000 = m.id
-                WHERE m.id >= 1000 AND v.id IS NULL".query_as<ExpiredGuest>()?
-            for guest in guests {
-                // A guest can outlive its visit until the next shared board rollover.
-                let id = guest.id
-                if sql"SELECT count(*) FROM stories WHERE author = $id".scalar<i64>()? == 0 &&
-                   sql"SELECT count(*) FROM comments WHERE author = $id".scalar<i64>()? == 0 &&
-                   sql"SELECT count(*) FROM votes WHERE member = $id".scalar<i64>()? == 0 {
-                    let _ = sql"DELETE FROM members WHERE id = $id".exec()?
-                }
-            }
+            play_writer(postgres)?
+            expire_readers(now)?
             let visit = if sql.Db.dialect() == .Mysql {
                 let _ = sql"INSERT INTO visits(token,proof,actor,expires) VALUES ($token,$proof,11,$expires)".exec()?
                 visit_for(token, now)? ?? fail sql.Error.Internal
@@ -59,6 +47,7 @@ priv fn create_visit(token: str, now: i64) -> Visit needs { sql.Db, std.sys.Rand
                     RETURNING id, proof, actor, shared, expires".returning_one<Visit>()?
             }
             seed_board(visit.id, expires)?
+            schedule_private(visit.id, now, expires)?
             visit
         }
     })?
@@ -70,7 +59,8 @@ priv fn resolve_viewer(visit: Visit, now: i64, playground: bool) -> Viewer needs
     let space = if shared { -(now / 86_400 + 1) } else { visit.id }
     let member = if shared { visit.id + 1000 } else { visit.actor }
     let name = sql"SELECT name FROM members WHERE id = $member".scalar<str>()?
-    Viewer { space, member, name, proof: visit.proof.clone(), shared, playground }
+    let cycle = demo_cycle(if shared { 0 } else { visit.id })?
+    Viewer { space, member, name, proof: visit.proof.clone(), shared, playground, cycle }
 }
 
 priv fn set_playground(visit: Visit, join: bool, now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
@@ -84,6 +74,7 @@ priv fn set_playground(visit: Visit, join: bool, now: i64) needs { sql.Db, std.s
         }
         let day = now / 86_400 + 1
         seed_board(-day, day * 86_400)?
+        schedule_shared(day * 86_400)?
     }
     let proof = nonce()?
     let shared = if join { 1i64 } else { 0i64 }
@@ -91,8 +82,44 @@ priv fn set_playground(visit: Visit, join: bool, now: i64) needs { sql.Db, std.s
 }
 
 priv fn reset_space(visit: Visit) needs { sql.Db, std.sys.Random } fails { sql.Error } {
-    let _ = sql"DELETE FROM spaces WHERE id = ${visit.id}".exec()?
-    seed_board(visit.id, visit.expires)?
+    rollover_private(visit.id)?
+    install_cycle(visit.id, demo_cycle(visit.id)?.deadline)?
+}
+
+priv fn rollover_private(slot: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let expires = sql"SELECT expires FROM visits WHERE id=$slot".scalar<i64>()?
+    let _ = sql"DELETE FROM spaces WHERE id=$slot".exec()?
+    seed_board(slot, expires)?
     let proof = nonce()?
-    let _ = sql"UPDATE visits SET actor = 11, proof = $proof WHERE id = ${visit.id}".exec()?
+    let _ = sql"UPDATE visits SET actor=11,proof=$proof WHERE id=$slot".exec()?
+}
+
+priv fn rollover_shared(now: i64) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let _ = sql"DELETE FROM spaces WHERE id<0".exec()?
+    let day = now / 86_400 + 1
+    let deadline = day * 86_400
+    seed_board(-day, deadline)?
+    install_cycle(0, deadline)?
+    let shared = sql"SELECT id FROM visits WHERE shared=1".query_as<ExpiredGuest>()?
+    for row in shared {
+        let proof = nonce()?
+        let _ = sql"UPDATE visits SET proof=$proof WHERE id=${row.id}".exec()?
+    }
+}
+
+priv fn expire_readers(now: i64) needs { sql.Db } fails { sql.Error } {
+    let expired = sql"SELECT id FROM visits WHERE expires <= $now".query_as<ExpiredGuest>()?
+    for row in expired { let _ = sql"DELETE FROM demo_cycles WHERE slot=${row.id}".exec()? }
+    let _ = sql"DELETE FROM spaces WHERE expires <= $now".exec()?
+    let _ = sql"DELETE FROM visits WHERE expires <= $now".exec()?
+    let guests = sql"SELECT m.id FROM members m LEFT JOIN visits v ON v.id+1000=m.id
+        WHERE m.id>=1000 AND v.id IS NULL".query_as<ExpiredGuest>()?
+    for guest in guests {
+        let id = guest.id
+        if sql"SELECT COUNT(*) FROM stories WHERE author=$id".scalar<i64>()? == 0 &&
+           sql"SELECT COUNT(*) FROM comments WHERE author=$id".scalar<i64>()? == 0 &&
+           sql"SELECT COUNT(*) FROM votes WHERE member=$id".scalar<i64>()? == 0 {
+            let _ = sql"DELETE FROM members WHERE id=$id".exec()?
+        }
+    }
 }

@@ -1,0 +1,96 @@
+namespace nightwire
+
+priv const FIXTURE_SECONDS: i64 = 43200
+
+@derive(Copy, sql.Row)
+priv struct DemoCycle { slot: i64, generation: i64, deadline: i64 }
+
+@derive(Copy, sql.Row)
+priv struct SessionLimit { slot: i64, expires: i64 }
+
+priv fn demo_cycle(slot: i64) -> DemoCycle needs { sql.Db } fails { sql.Error } {
+    sql"SELECT slot,generation,deadline FROM demo_cycles WHERE slot=$slot".query_opt<DemoCycle>()? ?? fail sql.Error.NotFound
+}
+
+priv fn cycle_caption(cycle: DemoCycle) -> html.Html {
+    let time = std.time.format_rfc3339(.{ ns: cycle.deadline * 1_000_000_000 })
+    let effect = if cycle.slot == 0 { "Removes shared links, votes, replies, blocks and reports." } else { "Restores the two original stories and removes your private links, votes and replies." }
+    html"""
+        <p class="reset-time">Next reset <time datetime="$time">$time</time> · generation ${cycle.generation}.
+          $effect</p>
+        """
+}
+
+// Allocate under the same write lock as the data change. Slot IDs may be reused
+// after a session retires, so the generation is independent of row IDs.
+priv fn install_cycle(slot: i64, deadline: i64) needs { sql.Db } fails { sql.Error } {
+    if slot < 0 || deadline <= 0 { fail .Usage }
+    if sql"UPDATE demo_cycles SET generation=generation+1 WHERE slot=-1".exec()? == 0 {
+        let _ = sql"INSERT INTO demo_cycles(slot,generation,deadline) VALUES (-1,1,0)".exec()?
+    }
+    let generation = sql"SELECT generation FROM demo_cycles WHERE slot=-1".scalar<i64>()?
+    let _ = sql"DELETE FROM demo_cycles WHERE slot=$slot".exec()?
+    let _ = sql"INSERT INTO demo_cycles(slot,generation,deadline) VALUES ($slot,$generation,$deadline)".exec()?
+}
+
+priv fn schedule_private(slot: i64, now: i64, expires: i64) needs { sql.Db } fails { sql.Error } {
+    let next = now + FIXTURE_SECONDS
+    install_cycle(slot, if next < expires { next } else { expires })?
+}
+
+priv fn schedule_shared(deadline: i64) needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT COUNT(*) FROM demo_cycles WHERE slot=0".scalar<i64>()? == 0 { install_cycle(0, deadline)? }
+}
+
+// Upgrade active sessions lazily. Never grant an extra lifetime on migration.
+priv fn initialize_cycles(now: i64) needs { sql.Db } fails { sql.Error } {
+    if sql"SELECT COUNT(*) FROM demo_cycles WHERE slot=-1".scalar<i64>()? != 0 { return }
+    let _ = sql"INSERT INTO demo_cycles(slot,generation,deadline) VALUES (-1,0,0)".exec()?
+    let sessions = sql"SELECT id AS slot, expires FROM visits WHERE expires > $now".query_as<SessionLimit>()?
+    for row in sessions { schedule_private(row.slot, now, row.expires)? }
+    let day = sql"SELECT expires FROM spaces WHERE id<0 ORDER BY expires LIMIT 1".scalar_opt<i64>()?
+    if day is .Some(deadline) { schedule_shared(deadline)? }
+}
+
+priv fn cleanup_locked(now: i64) -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    initialize_cycles(now)?
+    let due = sql"SELECT slot,generation,deadline FROM demo_cycles
+        WHERE slot>=0 AND deadline <= $now ORDER BY slot".query_as<DemoCycle>()?
+    let changes = 0i64
+    for cycle in due {
+        if cycle.slot == 0 {
+            rollover_shared(now)?
+        } else {
+            let slot = cycle.slot
+            let ends = sql"SELECT expires FROM visits WHERE id=$slot".scalar_opt<i64>()?
+            if ends is .Some(limit) && limit > now {
+                rollover_private(slot)?
+                schedule_private(slot, now, limit)?
+            } else {
+                let _ = sql"DELETE FROM demo_cycles WHERE slot=$slot".exec()?
+            }
+        }
+        changes += 1
+    }
+    expire_readers(now)?
+    changes
+}
+
+priv fn expire_demos(now: i64, postgres: bool = false)
+    -> i64 needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        provide { sql.InTx(tx.id()) } {
+            play_writer(postgres)?
+            cleanup_locked(now)?
+        }
+    })?
+}
+
+// Deadlines survive restart. The first request after a deadline performs a
+// sweep before dispatch. The worker checks the deadline again after locking.
+priv fn maintain_demos(now: i64, postgres: bool) needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    if sql"SELECT COUNT(*) FROM demo_cycles WHERE slot=-1".scalar<i64>()? == 0 ||
+       sql"SELECT COUNT(*) FROM demo_cycles WHERE slot>=0 AND deadline <= $now".scalar<i64>()? > 0 {
+        let _ = expire_demos(now, postgres)?
+    }
+}
