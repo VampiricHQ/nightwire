@@ -1,0 +1,39 @@
+namespace nightwire
+
+test "normal and live pages use one fingerprint with distinct identity and gzip validators" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
+        let _ = sql.migrate(migrations())?
+        let css = std.text.repeat(".note{display:block}\n", 40)
+        let entry = vamp_web.fingerprint("vamp.css", css)?
+        let bytes = std.compress.gzip.compress_level(css, 6)
+        let digest = std.enc.hex_str(std.crypto.sha256(bytes))
+        let gzip = vamp_web.GzipAsset { file: entry.file.clone(), digest }
+        let manifest = vamp_web.AssetManifest { entries: [entry.clone()], gzip: [gzip.clone()] }
+        let dir = "/sample/public/assets"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/manifest.json", std.json.encode(manifest))?
+        std.sys.write_text("$dir/${entry.file}", css)?
+        std.sys.Fs.write("$dir/${gzip.path()}", bytes.clone())?
+        let assets = vamp_server.load_assets("/sample", false)?
+        provide { Application(.{ assets, css: css.clone() }, app_routes(false)) } {
+            let path = "/assets/${entry.file}"
+            let accept = "Accept-Encoding: gzip\r\n"
+            let compressed = http.call(.Get, path, accept)
+            assert compressed.status == 200 && compressed.header("Content-Encoding") == .Some("gzip")
+            assert compressed.header("Vary") == .Some("Accept-Encoding")
+            assert compressed.body.as_bytes() == bytes && bytes.len() < css.len()
+            let tag = compressed.header("ETag") ?? ""
+            assert !tag.is_empty()
+            assert http.call(.Get, path, "${accept}If-None-Match: $tag\r\n").status == 304
+            let ordinary = http.call(.Get, path, "Accept-Encoding: gzip;q=0\r\nIf-None-Match: $tag\r\n")
+            assert ordinary.status == 200 && ordinary.header("Content-Encoding") is .None
+            assert (std.bytes.to_str(ordinary.body.as_bytes()) ?? "") == css
+            assert http.call(.Get, "/assets/${gzip.path()}").status == 404
+            assert http.call(.Get, "/assets/vamp.css").status == 200
+            let visitor = new_jar()
+            for url in ["/", "/?live=1"] {
+                assert read_page(visitor, url).contains("href=\"$path\"")
+            }
+        }
+    }
+}

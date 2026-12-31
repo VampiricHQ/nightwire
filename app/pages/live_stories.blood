@@ -19,7 +19,9 @@ priv fn live_discussion(viewer: Viewer, story: i64, comments: [Comment]) -> html
     """
 }
 
-priv fn live_document(viewer: Viewer, path: str, story: Story, details: html.Html) -> http.Response {
+priv fn live_document(viewer: Viewer, path: str, story: Story, details: html.Html) -> http.Response
+    needs { vamp_web.AssetUrls } {
+    let css = html.Url.parse_local(vamp_web.stylesheet_url()) ?? return vamp_live.closed()
     let normal = html.Url.parse_local(path) ?? return vamp_live.closed()
     let refresh = html.Url.parse_local("$path?live=1") ?? return vamp_live.closed()
     let mode = if viewer.shared { "Shared" } else { "Private" }
@@ -31,7 +33,7 @@ priv fn live_document(viewer: Viewer, path: str, story: Story, details: html.Htm
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>${story.title} · Nightwire Live</title>
-        <link rel="stylesheet" href="/assets/vamp.css">
+        <link rel="stylesheet" href="$css">
       </head>
       <body>
         <header><div class="wrap bar">

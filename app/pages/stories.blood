@@ -57,7 +57,8 @@ priv fn sidebar(v: Viewer) -> html.Html {
     """
 }
 
-priv fn page(v: Viewer, title: str, content: html.Html) -> http.Response {
+priv fn page(v: Viewer, title: str, content: html.Html) -> http.Response needs { vamp_web.AssetUrls } {
+    let css = html.Url.parse_local(vamp_web.stylesheet_url()) ?? return http.Response.status(500)
     let side = sidebar(v)
     let mode = if v.shared { "Shared" } else { "Private" }
     let doc = html"""
@@ -67,7 +68,7 @@ priv fn page(v: Viewer, title: str, content: html.Html) -> http.Response {
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>$title · Nightwire</title>
-        <link rel="stylesheet" href="/assets/vamp.css">
+        <link rel="stylesheet" href="$css">
       </head>
       <body>
         <header><div class="wrap bar">
