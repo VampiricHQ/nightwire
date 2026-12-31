@@ -11,7 +11,7 @@ priv fn reader(visit: nightwire_mongo.Visit) -> Viewer needs { vamp_mongodb.Sess
 }
 
 priv fn view_page(req: http.Request, action: str, visit: nightwire_mongo.Visit) -> http.Response
-    needs { vamp_mongodb.Session } fails { vamp_mongodb.Error, sql.Error } {
+    needs { vamp_mongodb.Session, vamp_web.AssetUrls } fails { vamp_mongodb.Error, sql.Error } {
     let v = reader(visit)?
     if action == "submit" { return page(v, "Post a link", submit_form(v)) }
     let id = if action == "story" { request_id(req)? } else { 0i64 }
@@ -78,7 +78,8 @@ priv fn mutate(req: http.Request, action: str, token: str, visit: nightwire_mong
 }
 
 priv fn dispatch(req: http.Request, action: str)
-    -> http.Response needs { vamp_mongodb.Session, std.sys.Clock, std.sys.Random } fails { vamp_mongodb.Error, sql.Error } {
+    -> http.Response needs { vamp_mongodb.Session, std.sys.Clock, std.sys.Random, vamp_web.AssetUrls }
+    fails { vamp_mongodb.Error, sql.Error } {
     if action == "moderator" { return http.Response.status(404) }
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let token = visitor_token(req)
@@ -100,7 +101,7 @@ priv fn dispatch(req: http.Request, action: str)
 }
 
 priv fn transaction(req: http.Request, action: str) -> http.Response
-    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock }
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock, vamp_web.AssetUrls }
     fails { vamp_mongodb.Error, sql.Error } {
     provide { vamp_mongodb.Checkout(true) } {
         let response = dispatch(req, action)?
@@ -110,7 +111,7 @@ priv fn transaction(req: http.Request, action: str) -> http.Response
 }
 
 priv fn stories_response(req: http.Request, action: str) -> http.Response
-    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock } {
+    needs { vamp_mongodb.Native, vamp_mongodb.Clients, std.sys.Random, std.sys.Clock, vamp_web.AssetUrls } {
     // Only retry aborted writes. A failed commit is always UnknownCommit,
     // never Write, and must never cause a second publication or reply.
     // Give a competing transaction time to publish its receipt. Immediate

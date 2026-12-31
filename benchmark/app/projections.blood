@@ -3,7 +3,7 @@ namespace nightwire
 // Stable actors and one private fixture per trial. Read all parts of the
 // ranked card or discussion from one snapshot, including the viewer's vote.
 priv fn trial_page(req: http.Request, action: str, viewer: Viewer, postgres: bool) -> http.Response
-    needs { sql.Db } fails { sql.Error } {
+    needs { sql.Db, vamp_web.AssetUrls } fails { sql.Error } {
     sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> http.Response {
         provide { sql.InTx(tx.id()) } {
             if postgres { let _ = sql"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ".exec()? }

@@ -34,11 +34,14 @@ priv fn app_response(req: http.Request, config: AppConfig, endpoints: [Endpoint]
     if id == 1 {
         return http.Response.text(200, config.assets.stylesheet.clone()).with_header("Content-Type", "text/css; charset=utf-8")
     }
-    if id == 2 { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
+    if id == 2 { return vamp_server.asset_request(config.assets, req.param(0) ?? "", req) }
     if id == 3 { return http.Response.empty(200) }
     if id == 4 { return http.Response.empty(if nightwire_mongo.ready() ?? false { 200 } else { 503 }) }
     if id < 5 || id - 5 >= endpoints.len() { return http.Response.status(404) }
-    stories_response(req, endpoints[id - 5].name)
+    let response = provide { vamp_web.AssetUrls.From(config.assets.manifest) } {
+        stories_response(req, endpoints[id - 5].name)
+    }
+    response
         .with_header("Cache-Control", "private, no-store")
         .with_header("Referrer-Policy", "no-referrer")
         .with_header("X-Frame-Options", "DENY")

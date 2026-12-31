@@ -7,7 +7,6 @@ Workspace {
         Grant { via: ["vamp_hemocortex", "hc_client"], caps: [.Clock, .Net] },
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] },
         Grant { via: ["http", "schedule"], caps: [.Clock] },
-        Grant { via: ["http", "tls"], caps: [.Fs] },
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }

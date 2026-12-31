@@ -13,7 +13,7 @@ priv fn live_path(req: http.Request, action: str) -> str fails { sql.Error } {
 // block to a new audience, even when the blocked story isn't on this page.
 // Blocks are append-only until the shared generation rolls over.
 priv fn live_snapshot(req: http.Request, action: str, playground: bool, now: i64) -> http.Response
-    needs { sql.Db } fails { sql.Error } {
+    needs { sql.Db, vamp_web.AssetUrls } fails { sql.Error } {
     let path = live_path(req, action)?
     let visit = visit_for(visitor_token(req), now)? ?? fail sql.Error.NotFound
     if visit.shared == 1 && !sharing_open(playground)? { fail .NotFound }
@@ -39,7 +39,7 @@ priv fn live_snapshot(req: http.Request, action: str, playground: bool, now: i64
 }
 
 priv fn live_stories(req: http.Request, action: str, playground: bool, postgres: bool) -> http.Response
-    needs { sql.Db, std.sys.Clock } {
+    needs { sql.Db, std.sys.Clock, vamp_web.AssetUrls } {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     try {
         sql.tx_with(.ReadOnly, |mut tx: sql.Tx| -> http.Response {

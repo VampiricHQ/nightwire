@@ -102,7 +102,7 @@ priv fn app_routes(editor: bool, realtime: bool = false) -> RouteTable {
         }, Route {
             method: .Get, info: vamp_web.RouteInfo {
                 method: "GET", pattern: "/assets/{file}", name: "fingerprint",
-                handler: "vamp_server.asset_response", origin: "config/routes.blood",
+                handler: "vamp_server.asset_request", origin: "config/routes.blood",
             },
         }, Route {
             method: .Get, info: vamp_web.RouteInfo {
@@ -214,7 +214,7 @@ priv fn app_response(req: http.Request, config: AppConfig, table: RouteTable) ->
     let info = table.routes[id - 1].info
     if info.name == "up" { return http.Response.empty(200) }
     if info.name == "ready" { return http.Response.empty(if schema_ready(config.postgres) ?? false { 200 } else { 503 }) }
-    if info.name == "fingerprint" { return vamp_server.asset_response(config.assets, req.param(0) ?? "") }
+    if info.name == "fingerprint" { return vamp_server.asset_request(config.assets, req.param(0) ?? "", req) }
     if info.name == "stylesheet" {
         return http.Response.text(200, config.css.clone()).with_header("Content-Type", "text/css; charset=utf-8")
     }
