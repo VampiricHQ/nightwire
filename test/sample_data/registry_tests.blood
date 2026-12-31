@@ -1,6 +1,6 @@
 namespace nightwire
 
-priv const FIXTURE_ORIGIN: str = "test/fixtures/registry_tests.blood"
+priv const FIXTURE_ORIGIN: str = "test/sample_data/registry_tests.blood"
 
 priv fn fixture_entries() -> Vec<vamp_web.FixtureInfo> {
     [

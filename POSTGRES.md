@@ -1,6 +1,6 @@
 # PostgreSQL 18 on loopback
 
-Use a disposable local PostgreSQL database and a role that can create tables. Save a private JSON file at `tmp/pg-local.json` with the fields `port` (number), `database`, `user`, `password` (strings) and `web` (the connection limit, for example 2). See the [configuration validator](vendor/vamp_web/database.blood). Restrict the file to its owner. Use a trusted host because connections are limited to 127.0.0.1 with TLS disabled.
+Use a disposable local PostgreSQL database and a role that can create tables. Save a private JSON file at `tmp/pg-local.json` with the fields `port` (number), `database`, `user`, `password` (strings) and `web` (the connection limit, for example 2). See the [configuration validator](framework/vamp_web/database.blood). Restrict the file to its owner. Use a trusted host because connections are limited to 127.0.0.1 with TLS disabled.
 
 ```sh
 mkdir -p tmp

@@ -8,7 +8,7 @@ priv fn once(text: str, before: str, after: str) -> str fails { std.sys.IoError 
 }
 
 priv fn overlay(file: str, text: str) -> str fails { std.sys.IoError } {
-    if file == "db/mysql_migrations.blood" { return mysql_trial_schema(text)? }
+    if file == "database/mysql_migrations.blood" { return mysql_trial_schema(text)? }
     if file == "config/databases.blood" {
         return once(text, "let options = boot_options(args, true)", r#"if !bench_command(args) { return 2 }
     if args[0] == "bench-import" || args[0] == "bench-export" { return mysql_trial_command(args)? }
@@ -32,7 +32,7 @@ priv fn overlay(file: str, text: str) -> str fails { std.sys.IoError } {
     if file == "config/routes.blood" {
         return once(text, "return moderate(req, config.moderator_digest, config.postgres)", "return http.Response.status(403)")?
     }
-    if file == "app/controllers/stories.blood" {
+    if file == "app/actions/stories.blood" {
         // Live demo readers belong to real visits, never to the imported trial.
         let quiet = once(text, "return live_stories(req, action, playground, postgres)", "return http.Response.status(403)")?
         let normal = once(quiet, "let watch = watch_link(live_path(req, action)?)", "let watch = html.Html.empty()")?
@@ -44,17 +44,17 @@ priv fn overlay(file: str, text: str) -> str fails { std.sys.IoError } {
     }
     // Keep the app writers, validations and renderers. Replace only the
     // small-board join queries and the full-board max(id) allocation.
-    if file == "app/models/story.blood" {
+    if file == "app/data/story.blood" {
         let rest = text.split_once("priv fn story_controls(") ?? fail std.sys.io(.Invalid, file)
         return "namespace nightwire\n\npriv fn story_controls(${rest.after}"
     }
-    if file == "app/models/comment.blood" {
+    if file == "app/data/comment.blood" {
         let rest = text.split_once("priv fn leave_comment(") ?? fail std.sys.io(.Invalid, file)
         return once("namespace nightwire\n\npriv fn leave_comment(${rest.after}",
             r#"sql"SELECT coalesce(max(id), 0) FROM comments WHERE space = $space".scalar<i64>()? + 1"#,
             "allocate_comment(space)?")?
     }
-    if file == "app/models/sandbox.blood" {
+    if file == "app/data/sandbox.blood" {
         let scoped = once(text, "let space = if shared { -(now / 86_400 + 1) } else { visit.id }",
             "let space = trial_space(visit, now, shared)?")?
         return once(scoped, "demo_cycle(if shared { 0 } else { visit.id })?", "demo_cycle(space)?")?
@@ -73,8 +73,8 @@ priv fn stage(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for name in ["main.blood", "package.blood", "workspace.blood", "package.lock"] {
         copy_file(name, "$dir/$name")?
     }
-    for path in ["app/controllers", "app/models", "app/views", "app/jobs", "db", "db/migrate",
-                 "config", "config/environments", "vendor/vamp_web", "vendor/vamp_server",
+    for path in ["app/actions", "app/data", "app/pages", "app/jobs", "database", "database/changes",
+                 "config", "config/environments", "framework/vamp_web", "framework/vamp_server",
                  "shared", "clients/mysql", "lib/standalone", "benchmark/app"] {
         for item in std.sys.Fs.list(path)? {
             let name = item.name

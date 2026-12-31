@@ -1,5 +1,5 @@
 Workspace {
-    members: [".", "shared", "clients/*", "lib/standalone", "vendor/vamp_web", "vendor/vamp_server"]
+    members: [".", "shared", "clients/*", "lib/standalone", "framework/vamp_web", "framework/vamp_server"]
     toolchain: "0.0.24"
     grants: [
         Grant { via: ["vamp_hemocortex", "hemocortex"], caps: [.Clock, .Fs] },

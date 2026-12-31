@@ -49,6 +49,18 @@ test "registered migrations can run twice in a fresh in-memory database" {
     }
 }
 
+test "the home route identifies its HTML action, data and page in the project" {
+    let info = app_metadata(.Some("GET /"))?
+    assert info.routes.len() == 1 && info.routes[0].output == "html"
+    assert !info.resources.is_empty()
+    assert info.resources[0].name == info.routes[0].resource
+    let resource = info.resources[0]
+    assert resource.model == "app/data/story.blood"
+    assert resource.controller == "app/actions/stories.blood"
+    assert resource.view == "app/pages/stories.blood"
+    assert resource.migrations[0] == "database/changes/001_members.blood"
+}
+
 test "request middleware and startup order are declared without opening persistent storage" {
     let info = app_metadata(.None)?
     assert info.middleware.len() == 4 && info.middleware[0].name == "request_id"

@@ -11,8 +11,9 @@ description: Change a Vampiric app resource, reader policy, HTML form or migrati
    for call sites. For a literal definition try `bgrep -j1 -nF 'fn SYMBOL(' app/`.
 2. Start in the reported test. Cover both list and detail when changing reader access.
    A hidden record must match the missing-record response. Test rejected writes too.
-3. Put visibility in one model query. Bind input fields explicitly in the controller.
-   Use typed HTML with escaped values and complete Tailwind and daisyUI class names.
+3. Put visibility in one query in `app/data/`. Bind input fields explicitly in
+   `app/actions/`. Render typed HTML in `app/pages/` with escaped values and
+   complete Tailwind and daisyUI class names.
    Keep write permission separate from visibility.
 4. Add a forward migration for a schema change. Check `vamp db status --json`.
    Use `vamp db prepare --environment test` for the disposable test database.

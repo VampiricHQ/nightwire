@@ -7,9 +7,9 @@ Read the [app skill](.agents/skills/vamp-app/SKILL.md) before changing a resourc
 
 | Change | Post example |
 | --- | --- |
-| Reader policy | `app/models/post.blood` |
-| Request or form | `app/controllers/posts.blood` |
-| HTML | `app/views/posts.blood` |
+| Data and reader access | `app/data/post.blood` |
+| Request handling, form input and JSON output | `app/actions/posts.blood` |
+| HTML pages and forms | `app/pages/posts.blood` |
 | Assets | `app/assets/manifest.json` then `vamp assets build` |
 | Task | `app/tasks/count_posts.blood` and `config/tasks.blood` |
 | Test | `test/posts_tests.blood` |
@@ -18,7 +18,7 @@ Use your resource's singular and plural names. Test `visible_posts` on the list
 and direct URL. Both private and missing IDs must return 404.
 
 Preview generators with `--dry-run --json`. Keep receipts and package.lock tracked.
-Preserve `// vamp:` markers in routes, tasks and migrations. Leave vendor code alone.
+Preserve `// vamp:` markers in routes, tasks and migrations. Update `framework/` with `vamp web update`.
 Generate Post with `vamp generate scaffold Post title:str body:str published:bool=false`.
 Add a task with `vamp generate task CountPosts`.
 

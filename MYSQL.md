@@ -41,9 +41,9 @@ foreign keys and autocommit. A failed check stops startup.
 ## Migration and concurrency rules
 
 Use one migrator with application traffic stopped. MySQL DDL commits
-implicitly, so the [ledger](db/mysql_ledger.blood) executes one statement at
+implicitly, so the [ledger](database/mysql_ledger.blood) executes one statement at
 a time. It compares the recorded prefix against the
-[definition checksums](db/mysql_migrations.blood), including on restart.
+[definition checksums](database/mysql_migrations.blood), including on restart.
 It reconstructs each table from `information_schema` before recording a
 completed step. Only the next unrecorded table may be present, and it must
 match the expected definition. The verifier covers the fixed MySQL 8.4

@@ -36,6 +36,7 @@ test "the Vampiric CLI can discover the primary writer before database preparati
         assert dispatch_metadata(["metadata", "databases"])? == 0
         let groups = std.json.decode<Vec<vamp_web.DatabaseGroup>>(std.sys.Stdio.Capture.stdout_text()?)?
         let primary = vamp_web.select_database(groups, "primary")?.group()
-        assert primary.registry == "db/migrations.blood" && primary.writer.connections == 1
+        assert primary.registry == "database/migrations.blood" && primary.writer.connections == 1
+        assert primary.snapshot == "database/schema.json"
     }
 }

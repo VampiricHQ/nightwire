@@ -8,9 +8,9 @@ individual staff accounts and an audit trail remain separate work.
 ## Prepare and enable
 
 Stop the old server. Back up the database and run `db prepare` with the same
-target as the server. [Migration 003](db/migrate/003_playground.blood) adds
+target as the server. [Migration 003](database/changes/003_playground.blood) adds
 the moderation tables to SQLite, PostgreSQL and both Hemocortex modes.
-[MySQL steps 7–10](db/mysql_migrations.blood) do the same through the
+[MySQL steps 7–10](database/mysql_migrations.blood) do the same through the
 resumable table ledger. Previous schema checksums stay intact. Restart with
 the current app. Earlier binaries expect an earlier migration ledger.
 
@@ -72,7 +72,7 @@ with zero votes and comments. The session ends after 24 hours. The daily
 shared board changes at midnight UTC. Active guests remain on the shared
 board. Stories, votes, replies, reports and blocks expire together.
 
-The [generation ledger](db/migrate/004_cycles.blood) and MySQL step 11
+The [generation ledger](database/changes/004_cycles.blood) and MySQL step 11
 store a separate deadline for each private session and the shared room.
 On upgrade, the server starts the new private schedule within each existing
 session's remaining lifetime. The interface shows the next reset in UTC.

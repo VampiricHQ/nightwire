@@ -1,22 +1,5 @@
 namespace nightwire
 
-priv fn reader_endpoint(row: vamp_web.NamedRoute) -> Endpoint {
-    Endpoint { method: .Get, pattern: row.info.pattern.clone(), name: row.info.name.clone(), handler: row.info.handler.clone() }
-}
-
-priv struct ResourceRoutes {
-    invalid_mount: bool = false
-    origin: str = "config/routes.blood"
-    resource: vamp_web.ResourceInfo
-    endpoints: Vec<Endpoint>
-    api: Option<std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi>> = .None
-}
-
-priv struct Route {
-    method: http.Method
-    info: vamp_web.RouteInfo
-}
-
 priv struct RouteTable {
     invalid_mount: bool = false
     routes: Vec<Route>
@@ -84,9 +67,9 @@ priv fn registered_resources() -> Vec<ResourceRoutes> {
     let resources: Vec<ResourceRoutes> = []
     // vamp:begin routes
     resources.push(ResourceRoutes {
-        resource: .{ name: "stories", model: "app/models/story.blood", reader: "stories",
-            controller: "app/controllers/stories.blood", view: "app/views/stories.blood",
-            migrations: ["db/migrate/001_members.blood", "db/migrate/002_forum.blood", "db/migrate/003_playground.blood", "db/migrate/004_cycles.blood"],
+        resource: .{ name: "stories", record: "Story", model: "app/data/story.blood", reader: "visible_story",
+            controller: "app/actions/stories.blood", view: "app/pages/stories.blood",
+            migrations: ["database/changes/001_members.blood", "database/changes/002_forum.blood", "database/changes/003_playground.blood", "database/changes/004_cycles.blood"],
             request_test: "test/stories_tests.blood" },
         endpoints: story_endpoints(),
     })
@@ -95,14 +78,14 @@ priv fn registered_resources() -> Vec<ResourceRoutes> {
 }
 
 priv service Handlers {
-    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response
+    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig, output: str) -> http.Response
 }
 
 priv layer Handlers.Local: Handlers needs { sql.Db, std.sys.Clock, std.sys.Random, vamp_web.AssetUrls, vamp_web.Events } {
-    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig) -> http.Response {
+    fn dispatch(req: http.Request, resource: str, action: str, config: AppConfig, output: str) -> http.Response {
         if action == "moderator" { return moderate(req, config.moderator_digest, config.postgres) }
         // vamp:begin handlers
-        if resource == "stories" { return stories_response(req, action, config.playground, config.postgres)  }
+        if output == "html" && resource == "stories" { return stories_response(req, action, config.playground, config.postgres) }
         // vamp:end handlers
         http.Response.status(404)
     }
@@ -147,13 +130,14 @@ priv fn app_routes(editor: bool, realtime: bool = false) -> RouteTable {
     }
     for resource in registered_resources() {
         if resource.invalid_mount { table.invalid_mount = true }
-        table.resources.push(resource.resource.clone())
+        register_controller(mut table.resources, resource.resource)
         for endpoint in resource.endpoints {
             if endpoint.editor && !editor { continue }
             table.routes.push(Route {
                 method: endpoint.method, info: vamp_web.RouteInfo {
                     method: endpoint.method.name(), pattern: endpoint.pattern.clone(),
-                    name: endpoint.name.clone(), handler: endpoint.handler.clone(),
+                    name: endpoint.name.clone(), handler: endpoint.handler.clone(), output: endpoint.output.clone(),
+                    request_test: if endpoint.output == "json" { resource.resource.request_test.clone() } else { "" },
                     editor: endpoint.editor, resource: resource.resource.name.clone(), origin: resource.origin.clone(),
                 },
             })
@@ -181,7 +165,7 @@ priv fn register_routes(mut router: http.RouterBuilder, table: RouteTable, worke
         let id = (i + 1).to_u32()
         let policy = http.RoutePolicy {}
         if row.method == .Post { policy.max_body = .Some(vamp_web.MAX_FORM_BYTES) }
-        if row.info.pattern.contains("/api/v1/") { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
+        if row.info.output == "json" { policy.max_body = .Some(vamp_web.MAX_API_BYTES) }
         if row.info.handler == "Streams.handle" {
             policy.route_kind = .Sse
             policy.body_plan = .Discard
@@ -237,11 +221,11 @@ priv fn app_response(req: http.Request, config: AppConfig, table: RouteTable) ->
     if info.editor {
         let .Some(local) = config.editor else { return http.Response.status(404) }
         if !editor_allowed(req, local) { return http.Response.status(403) }
-        return provide { vamp_web.AssetUrls.From(config.assets.manifest), Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
+        return provide { vamp_web.AssetUrls.From(config.assets.manifest), Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config, info.output) }
             .with_header("Cache-Control", "no-store")
             .with_header("X-Frame-Options", "DENY")
     }
-    provide { vamp_web.AssetUrls.From(config.assets.manifest), Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config) }
+    provide { vamp_web.AssetUrls.From(config.assets.manifest), Handlers.Local } { Handlers.dispatch(req, info.resource, info.name, config, info.output) }
 }
 
 priv fn app_action(req: http.Request, config: AppConfig, table: RouteTable) -> http.Response

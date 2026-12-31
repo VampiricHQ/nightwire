@@ -1,0 +1,57 @@
+namespace nightwire
+
+priv fn reader_endpoint(row: vamp_web.NamedRoute) -> Endpoint {
+    Endpoint { method: .Get, pattern: row.info.pattern.clone(), name: row.info.name.clone(),
+        handler: row.info.handler.clone(), output: row.info.output.clone() }
+}
+
+priv struct ResourceRoutes {
+    invalid_mount: bool = false
+    origin: str = "config/routes.blood"
+    resource: vamp_web.ResourceInfo
+    endpoints: Vec<Endpoint>
+    contract: Option<std.Result<vamp_web.ApiSchema, vamp_web.UnsupportedApi>> = .None
+}
+
+priv struct Route {
+    method: http.Method
+    info: vamp_web.RouteInfo
+}
+
+/// Multiple outputs of the same controller share one resource in context and stats.
+priv fn register_controller(mut resources: Vec<vamp_web.ResourceInfo>, item: vamp_web.ResourceInfo) {
+    for i in 0..resources.len() {
+        let prior = resources[i]
+        if prior.name == item.name && prior.controller == item.controller && prior.model == item.model &&
+            prior.reader == item.reader && prior.view.is_empty() != item.view.is_empty() {
+            if prior.view.is_empty() { resources[i] = item.clone() }
+            return
+        }
+    }
+    resources.push(item.clone())
+}
+
+priv fn app_api() -> vamp_web.ApiSchema fails { vamp_web.UnsupportedApi } {
+    let result = vamp_web.ApiSchema {}
+    for resource in registered_resources() {
+        for route in resource.endpoints {
+            if route.output != "json" { continue }
+            let contract = resource.contract ?? fail vamp_web.UnsupportedApi {}
+            let .Ok(schema) = contract else { fail vamp_web.UnsupportedApi {} }
+            let count = result.endpoints.len()
+            for endpoint in schema.endpoints {
+                if endpoint.method == route.method.name() && endpoint.path == route.pattern {
+                    result.endpoints.push(endpoint.clone())
+                }
+            }
+            if result.endpoints.len() != count + 1 { fail vamp_web.UnsupportedApi {} }
+        }
+    }
+    result
+}
+
+priv fn dispatch_api() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let contract = app_api() ?? return report(1, "Unsupported API shape")?
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(contract)}\n")?
+    0
+}

@@ -49,7 +49,7 @@ tmp/nightwire db prepare --database hc://127.0.0.1:4949
 tmp/nightwire server --database hc://127.0.0.1:4949 --port 13101 --workers 2
 ```
 
-Repeat the vote in a fresh browser profile. Stop the app, then the database. Start them again in reverse order on the same ports and files. Reload in that second profile. The [tutorial tests](test/tutorial_tests.blood) replay both restarts with rendered forms and check the vote rows. Run `blood test --frozen --engine native test/tutorial_tests.blood`. Follow the request through the [controller](app/controllers/stories.blood), [vote model](app/models/vote.blood) and [forum migration](db/migrate/002_forum.blood).
+Repeat the vote in a fresh browser profile. Stop the app, then the database. Start them again in reverse order on the same ports and files. Reload in that second profile. The [tutorial tests](test/tutorial_tests.blood) replay both restarts with rendered forms and check the vote rows. Run `blood test --frozen --engine native test/tutorial_tests.blood`. Follow the request through the [controller](app/actions/stories.blood), [vote model](app/data/vote.blood) and [forum migration](database/changes/002_forum.blood).
 
 Stop the current owner before switching an existing Hemocortex journal between modes. Keep its entire `.head` directory with it. Legacy journals keep their `.head` file. The [standalone test](test/standalone_tests.blood) checks the ranking after a server restart. Jobs and task runners still use SQLite.
 
@@ -58,8 +58,9 @@ Stop the current owner before switching an existing Hemocortex journal between m
 Stop Nightwire and reuse the executable from [Run locally](#run-locally) with a separate SQLite file.
 
 ```sh
-tmp/nightwire db prepare --database tmp/development.sqlite3
-tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
+mkdir -p storage/databases
+tmp/nightwire db prepare --database storage/databases/development.sqlite3
+tmp/nightwire server --database storage/databases/development.sqlite3 --port 3000 --workers 2
 ```
 
 If you have the Vamp CLI, you can also start the default SQLite app from the repository root.
@@ -106,7 +107,7 @@ Prepare the database and follow the [operator guide](PLAYGROUND.md) to set `NIGH
 
 ```sh
 blood build nightwire.main -o tmp/nightwire
-NIGHTWIRE_SHARED=1 tmp/nightwire server --database tmp/development.sqlite3 --port 3000 --workers 2
+NIGHTWIRE_SHARED=1 tmp/nightwire server --database storage/databases/development.sqlite3 --port 3000 --workers 2
 ```
 
 Join the shared board explicitly from two different browser profiles. Each receives a separate fictional identity. Cast a vote in one profile and reload the other. The shared edition changes at midnight UTC. Leaving it restores the private board. The first application request after a deadline collects expired records.
@@ -115,13 +116,13 @@ Shared mode is a local experiment. Use fictional content only. The app limits a 
 
 ## Implementation
 
-The checkout includes the Vampiric 0.0.1 web and server packages, a package lock, four migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
+The checkout includes the Vampiric 0.0.8 Web and Server packages, a package lock, four migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
 
-- [Story routes](config/story_routes.blood), [form parsing](app/controllers/forms.blood) and [views](app/views/stories.blood) are shared by the [SQL controller](app/controllers/stories.blood) and the [MongoDB controller](mongodb/http/stories.blood). A random HttpOnly cookie identifies the visitor. POST requests require a form proof bound to the current board.
-- [Migrations](db/migrate/) define composite keys that keep stories, votes and parent comments on the same board. [Fixture v1](db/seeds.blood) gives every new board the same starting order.
-- [Models](app/models/) resolve the active identity on the server. A vote uses a unique database key. Changing character, switching mode or resetting invalidates earlier forms.
-- [Views](app/views/stories.blood) use typed HTML. The [stylesheet](public/assets/vamp.css) is plain CSS served through the framework’s built-in stylesheet route. Run `vamp assets build` after changes if using a fingerprint manifest.
-- [Vampiric sources](vendor/) were generated with `vamp new nightwire --full-stack --no-wasm`. See the [framework license](vendor/LICENSE).
+- [Story routes](config/story_routes.blood), [form parsing](app/actions/forms.blood) and [pages](app/pages/stories.blood) are shared by the [SQL controller](app/actions/stories.blood) and the [MongoDB controller](mongodb/http/stories.blood). A random HttpOnly cookie identifies the visitor. POST requests require a form proof bound to the current board.
+- [Migrations](database/changes/) define composite keys that keep stories, votes and parent comments on the same board. [Fixture v1](database/starting_data.blood) gives every new board the same starting order.
+- [Data functions](app/data/) resolve the active identity on the server. A vote uses a unique database key. Changing character, switching mode or resetting invalidates earlier forms.
+- [Pages](app/pages/stories.blood) use typed HTML. The [stylesheet](public/assets/vamp.css) is plain CSS served through the framework’s built-in stylesheet route. Run `vamp assets build` after changes if using a fingerprint manifest.
+- [Vampiric sources](framework/) were generated with `vamp new nightwire --full-stack --no-wasm`. See the [framework license](framework/LICENSE).
 
 ## Reproduce fixture 1
 
@@ -139,7 +140,7 @@ visitor still sees 7 then 42.
 blood test --engine native --slot hc-a01 test/a01_tests.blood
 ```
 
-Each run prepares a new temporary SQLite file twice. The [Blood client](test/fixtures/requests_tests.blood)
+Each run prepares a new temporary SQLite file twice. The [Blood client](test/sample_data/requests_tests.blood)
 uses the in-process HTTP handler, reads the rendered forms, follows redirects
 and keeps two independent cookies. It reopens the file, compares the pages
 with SQL reads and submits reset only in that temporary database. The test

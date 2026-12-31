@@ -15,7 +15,7 @@ This Linux x64 rehearsal covers a pinned release bundle, health checks and rollb
 | [Live reader](https://github.com/VampiricHQ/web/tree/025a6d850575a88abae239790e97b05513556815/framework/live) | `025a6d850575a88abae239790e97b05513556815` |
 | [Adapter](https://github.com/VampiricHQ/vamp_hemocortex/tree/140121bbd1ef667fa0e21f6da6fe627b0b3d103d) | `140121bbd1ef667fa0e21f6da6fe627b0b3d103d` |
 | [Engine, client and server](https://github.com/VampiricHQ/hemocortex/tree/e68344cb275d5faeff741c2b19ef74a5cbe32e75) | `e68344cb275d5faeff741c2b19ef74a5cbe32e75` |
-| [Schema](../db/migrate/) | 1 members, 2 forum, 3 playground, 4 cycles |
+| [Schema](../database/changes/) | 1 members, 2 forum, 3 playground, 4 cycles |
 | [Lock](../package.lock) SHA-256 | `f62814aa1a02df184a3b851eedd2066544f3cff85bad042026048ac98b5ec5d8` |
 | `release.json` SHA-256 | `db6d1282a0240d0b5c6215674f283b51b0f0035cbbd2607bfae5b9773ba0b79a` |
 | `bin/nightwire` SHA-256 | `2586a3d47caa9c5b0d09d29a7146adfd770d19002d4664770171f353e8ee834b` |

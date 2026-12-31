@@ -5,6 +5,7 @@ priv struct Endpoint {
     pattern: str
     name: str
     handler: str
+    output: str = "html"
     editor: bool = false
 }
 
