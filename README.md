@@ -116,7 +116,7 @@ Shared mode is a local experiment. Use fictional content only. The app limits a 
 
 ## Implementation
 
-The checkout includes the Vampiric 0.0.18 Web and Server packages, a package lock, four migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
+The checkout includes the Vampiric 0.0.19 Web and Server packages, a package lock, four migrations, fictional readers and a hand-drawn CSS nightscape. No browser scripts, external fonts or sibling repositories are needed.
 
 - [Story routes](config/story_routes.blood), [form parsing](app/actions/forms.blood) and [pages](app/pages/stories.blood) are shared by the [SQL controller](app/actions/stories.blood) and the [MongoDB controller](mongodb/http/stories.blood). A random HttpOnly cookie identifies the visitor. POST requests require a form proof bound to the current board.
 - [Migrations](database/changes/) define composite keys that keep stories, votes and parent comments on the same board. [Fixture v1](database/starting_data.blood) gives every new board the same starting order.
@@ -126,7 +126,7 @@ The checkout includes the Vampiric 0.0.18 Web and Server packages, a package loc
 
 ## Package the stylesheet
 
-With Vamp CLI and Web 0.0.18, run `vamp build --release` from this
+With Vamp CLI and Web 0.0.19, run `vamp build --release` from this
 checkout. The [encoding settings](app/assets/encodings.json) request a
 gzip copy of the [stylesheet](public/assets/vamp.css) when it saves space.
 Serve the binary from its release directory so it finds the manifest.
